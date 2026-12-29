@@ -1,0 +1,16 @@
+[package]
+name = "nyosu-memory"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+description = "Reads the screen, the picked beatmap and the offsets from a running osu! stable"
+
+[features]
+# Lets other crates use FakeMemory in their own tests.
+fake = []
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3.27"
