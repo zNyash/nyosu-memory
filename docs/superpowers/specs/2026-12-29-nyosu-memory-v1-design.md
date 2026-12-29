@@ -153,7 +153,8 @@ decimal in a comment (`0x6C // 108`).
 - **Global offset:** config address → config manager (two hops). Its entry table is at +8 and its entry
   count at `0x1C` (28); a count outside 0–512 is a bad read. Entries start 8 bytes into the table and are
   16 bytes each: the key string, then at +4 the setting object (a "bindable"). Find the key `"Offset"`,
-  then read the 8-byte decimal number (`f64`) at +4 in the bindable and round it to whole milliseconds.
+  then read the 8-byte floating-point number (`f64`) at +4 in the bindable and return it as is, in
+  milliseconds, not rounded: lazer's offsets have decimals, so apps get the same type for both later.
   Values that aren't finite or are outside ±10,000 ms are a bad read.
 
 ### Public API (shape, names may change in the plan)
@@ -163,7 +164,7 @@ let osu = Osu::find()?;            // Ok(None) when osu! isn't running
 let osu = Osu::find_in(osu_dir)?;  // the same, for one install folder
 let screen = osu.screen()?;        // Screen::SongSelect / Screen::Elsewhere
 let beatmap = osu.beatmap()?;      // Option<Beatmap { md5, folder, file }>
-let offsets = osu.offsets()?;      // Offsets { local_ms, global_ms }
+let offsets = osu.offsets()?;      // Offsets { local_ms: i32, global_ms: f64 }
 ```
 
 Values come out typed, never as raw numbers. If osu! closes, calls return a "not running" error, and
@@ -172,7 +173,12 @@ Values come out typed, never as raw numbers. If osu! closes, calls return a "not
 ### Errors
 
 One error type with a few cases apps can act on: osu! not running, signature not found (osu! still
-loading, or an update broke it), a read failed. Bad reads are expected (osu! moves things around) and are
+loading, or an update broke it), a read failed.
+
+Signatures are independent: each value only needs its own. If one is missing, that value's call returns
+"signature not found" with the signature's name, and every other value keeps working (a broken config
+signature doesn't stop the screen or the beatmap). `osu.missing_signatures()` lists the names, so an app
+can show which ones broke, keep a default for those values, and the fix is easy to target. Bad reads are expected (osu! moves things around) and are
 handled, never unwrapped.
 
 ### Testing
