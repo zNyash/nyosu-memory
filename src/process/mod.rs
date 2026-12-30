@@ -3,6 +3,7 @@
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod find;
+pub mod linux;
 
 use std::io;
 
