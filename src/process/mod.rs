@@ -2,6 +2,7 @@
 
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+pub mod find;
 
 use std::io;
 
