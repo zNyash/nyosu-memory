@@ -1,0 +1,188 @@
+//! The beatmap picked in song select.
+//!
+//! ```text
+//! beatmap object = [beatmap slot]
+//! md5            = string at [object + 0x6C]
+//! folder         = string at [object + 0x78]
+//! file           = string at [object + 0x90]
+//! ```
+
+use crate::error::Error;
+use crate::process::ProcessMemory;
+use crate::stable::dotnet::{read_dotnet_string, read_pointer};
+use crate::stable::signatures::Slots;
+
+/// Where each field sits in osu!'s beatmap object (tosu's values).
+const MD5: u64 = 0x6C; // 108
+const FOLDER: u64 = 0x78; // 120
+const FILE: u64 = 0x90; // 144
+
+/// The picked beatmap: its md5 (osu!'s id for the file), its folder in Songs, and its .osu file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beatmap {
+    pub md5: String,
+    pub folder: String,
+    pub file: String,
+}
+
+/// Tries each beatmap slot in order and gives back the first beatmap that reads fine.
+pub(crate) fn read_beatmap(memory: &impl ProcessMemory, slots: &Slots) -> Result<Beatmap, Error> {
+    let mut last_error = Error::SignatureNotFound("beatmap");
+    for &slot in &slots.beatmap {
+        match read_beatmap_at(memory, slot) {
+            Ok(beatmap) => return Ok(beatmap),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+fn read_beatmap_at(memory: &impl ProcessMemory, slot: u64) -> Result<Beatmap, Error> {
+    let object = read_pointer(memory, slot)?;
+    Ok(Beatmap {
+        md5: read_dotnet_string(memory, object + MD5)?,
+        folder: read_dotnet_string(memory, object + FOLDER)?,
+        file: read_dotnet_string(memory, object + FILE)?,
+    })
+}
+
+/// Reads the beatmap, but only trusts a new one once two reads `pause` apart agree.
+///
+/// osu! keeps running while we read, so one read can catch it halfway through switching maps
+/// (the new map's md5 with the old map's folder). `None` means "still changing, ask again".
+pub(crate) fn settled_beatmap(
+    memory: &impl ProcessMemory,
+    slots: &Slots,
+    last: Option<&Beatmap>,
+    pause: impl FnOnce(),
+) -> Result<Option<Beatmap>, Error> {
+    let current = read_beatmap(memory, slots)?;
+    if last == Some(&current) {
+        return Ok(Some(current)); // same map as last time, nothing to double check
+    }
+    pause();
+    let again = read_beatmap(memory, slots)?;
+    if again == current {
+        Ok(Some(current))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::fake::FakeMemory;
+    use crate::process::{ProcessMemory, Region};
+    use std::cell::Cell;
+    use std::io;
+
+    const SLOT: u64 = 0x1000;
+    const OBJECT: u64 = 0x2000;
+
+    /// A .NET string object at `at`: [type pointer][length][UTF-16 letters].
+    fn put_dotnet_string(memory: &mut FakeMemory, at: u64, text: &str) {
+        let letters: Vec<u16> = text.encode_utf16().collect();
+        let mut bytes = vec![0u8; 4];
+        bytes.extend_from_slice(&(letters.len() as u32).to_le_bytes());
+        for letter in letters {
+            bytes.extend_from_slice(&letter.to_le_bytes());
+        }
+        memory.put(at, &bytes);
+    }
+
+    /// The whole route: slot → beatmap object → three fields → three strings.
+    fn fake_osu_with_beatmap(md5: &str, folder: &str, file: &str) -> FakeMemory {
+        let mut memory = FakeMemory::new();
+        memory.put_u32(SLOT, OBJECT as u32);
+        let mut object = vec![0u8; 0x100];
+        for (field, string_at) in [(MD5, 0x3000u32), (FOLDER, 0x4000), (FILE, 0x5000)] {
+            let field = field as usize;
+            object[field..field + 4].copy_from_slice(&string_at.to_le_bytes());
+        }
+        memory.put(OBJECT, &object);
+        put_dotnet_string(&mut memory, 0x3000, md5);
+        put_dotnet_string(&mut memory, 0x4000, folder);
+        put_dotnet_string(&mut memory, 0x5000, file);
+        memory
+    }
+
+    fn slots() -> Slots {
+        Slots { beatmap: vec![SLOT], screen: None, config: None }
+    }
+
+    fn hard() -> Beatmap {
+        Beatmap { md5: "abc".into(), folder: "1 A - B".into(), file: "A - B [Hard].osu".into() }
+    }
+
+    #[test]
+    fn reads_md5_folder_and_file() {
+        let memory = fake_osu_with_beatmap("abc", "1 A - B", "A - B [Hard].osu");
+        assert_eq!(read_beatmap(&memory, &slots()).unwrap(), hard());
+    }
+
+    #[test]
+    fn beatmap_is_none_while_the_slot_is_null() {
+        let mut memory = FakeMemory::new();
+        memory.put_u32(SLOT, 0); // osu! still loading
+        assert!(matches!(read_beatmap(&memory, &slots()), Err(Error::BadRead(_))));
+    }
+
+    #[test]
+    fn a_known_beatmap_needs_no_second_read() {
+        let memory = fake_osu_with_beatmap("abc", "1 A - B", "A - B [Hard].osu");
+        let paused = Cell::new(false);
+
+        let settled = settled_beatmap(&memory, &slots(), Some(&hard()), || paused.set(true)).unwrap();
+
+        assert_eq!(settled, Some(hard()));
+        assert!(!paused.get());
+    }
+
+    #[test]
+    fn a_new_beatmap_counts_when_two_reads_agree() {
+        let memory = fake_osu_with_beatmap("abc", "1 A - B", "A - B [Hard].osu");
+        let paused = Cell::new(false);
+
+        let settled = settled_beatmap(&memory, &slots(), None, || paused.set(true)).unwrap();
+
+        assert_eq!(settled, Some(hard()));
+        assert!(paused.get());
+    }
+
+    /// Memory that switches to another beatmap when told to, like osu! changing maps mid-read.
+    struct SwitchingMemory {
+        before: FakeMemory,
+        after: FakeMemory,
+        switched: Cell<bool>,
+    }
+
+    impl ProcessMemory for SwitchingMemory {
+        fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {
+            if self.switched.get() {
+                self.after.read(address, buffer)
+            } else {
+                self.before.read(address, buffer)
+            }
+        }
+        fn regions(&self) -> io::Result<Vec<Region>> {
+            self.before.regions()
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_beatmap_changing_mid_read_is_not_settled() {
+        let memory = SwitchingMemory {
+            before: fake_osu_with_beatmap("abc", "1 A - B", "A - B [Hard].osu"),
+            after: fake_osu_with_beatmap("def", "2 C - D", "C - D [Easy].osu"),
+            switched: Cell::new(false),
+        };
+
+        let settled = settled_beatmap(&memory, &slots(), None, || memory.switched.set(true)).unwrap();
+
+        assert_eq!(settled, None);
+    }
+}
