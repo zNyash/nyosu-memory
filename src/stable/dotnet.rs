@@ -40,6 +40,8 @@ pub(crate) fn read_dotnet_string(memory: &impl ProcessMemory, field: u64) -> Res
 
 /// `61 00 62 00` becomes "ab": each pair of bytes is one letter, smallest byte first.
 fn decode_utf16(bytes: &[u8]) -> Result<String, Error> {
+    // Cuts the bytes into pairs: [61, 00, 62, 00] → [[61, 00], [62, 00]]. `::<2>` is the pair size
+    // (the turbofish lol). It also gives back a leftover byte if the count is odd; `_` ignores it.
     let (pairs, _) = bytes.as_chunks::<2>();
     let letters: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     String::from_utf16(&letters).map_err(|_| Error::BadRead("broken UTF-16 in a string"))
