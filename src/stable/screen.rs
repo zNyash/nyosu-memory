@@ -11,8 +11,18 @@ pub enum Screen {
     Elsewhere,
 }
 
-/// osu!'s numbers for its song selects: 4 editor, 5 solo, 12 multiplayer room, 13 multiplayer.
-const SONG_SELECTS: [u32; 4] = [4, 5, 12, 13];
+// osu!'s own numbers for its screens (the ones we care about).
+const EDITOR_SONG_SELECT: u32 = 4;
+const SOLO_SONG_SELECT: u32 = 5;
+const MULTIPLAYER_ROOM: u32 = 12;
+const MULTIPLAYER_SONG_SELECT: u32 = 13;
+
+const SONG_SELECTS: [u32; 4] = [
+    EDITOR_SONG_SELECT,
+    SOLO_SONG_SELECT,
+    MULTIPLAYER_ROOM,
+    MULTIPLAYER_SONG_SELECT,
+];
 
 /// screen number = [screen slot], one read.
 pub(crate) fn read_screen(memory: &impl ProcessMemory, slots: &Slots) -> Result<Screen, Error> {
