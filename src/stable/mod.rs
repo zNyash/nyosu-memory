@@ -2,5 +2,6 @@
 
 pub(crate) mod beatmap;
 pub(crate) mod dotnet;
+pub(crate) mod offsets;
 pub(crate) mod screen;
 pub(crate) mod signatures;

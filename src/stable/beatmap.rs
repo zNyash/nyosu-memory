@@ -27,18 +27,28 @@ pub struct Beatmap {
 
 /// Tries each beatmap slot in order and gives back the first beatmap that reads fine.
 pub(crate) fn read_beatmap(memory: &impl ProcessMemory, slots: &Slots) -> Result<Beatmap, Error> {
+    from_first_beatmap_that_reads(memory, slots, read_beatmap_fields)
+}
+
+/// Runs `read` on the beatmap object behind each slot, in order, and gives back the first result
+/// that works. All failing gives back the last error; no slots at all is `SignatureNotFound`.
+pub(crate) fn from_first_beatmap_that_reads<M: ProcessMemory, T>(
+    memory: &M,
+    slots: &Slots,
+    read: impl Fn(&M, u64) -> Result<T, Error>,
+) -> Result<T, Error> {
     let mut last_error = Error::SignatureNotFound("beatmap");
     for &slot in &slots.beatmap {
-        match read_beatmap_at(memory, slot) {
-            Ok(beatmap) => return Ok(beatmap),
+        let result = read_pointer(memory, slot).and_then(|object| read(memory, object));
+        match result {
+            Ok(value) => return Ok(value),
             Err(error) => last_error = error,
         }
     }
     Err(last_error)
 }
 
-fn read_beatmap_at(memory: &impl ProcessMemory, slot: u64) -> Result<Beatmap, Error> {
-    let object = read_pointer(memory, slot)?;
+fn read_beatmap_fields(memory: &impl ProcessMemory, object: u64) -> Result<Beatmap, Error> {
     Ok(Beatmap {
         md5: read_dotnet_string(memory, object + MD5)?,
         folder: read_dotnet_string(memory, object + FOLDER)?,

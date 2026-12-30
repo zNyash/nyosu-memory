@@ -1,0 +1,191 @@
+//! The two offsets: the beatmap's own (local) and the one in osu!'s settings (global).
+//!
+//! ```text
+//! local    = [[beatmap slot] + 0x108]                       an i32 in the beatmap object
+//! settings = [config slot]                                  osu!'s settings, a dictionary
+//! table    = [settings + 0x8], count = [settings + 0x1C]
+//! entry i  = table + 0x8 + i * 0x10                         16 bytes: key, value
+//! key      = string at [entry]
+//! global   = f64 at [[entry + 0x4] + 0x4]                   the value lives in a "bindable" object
+//! ```
+
+use crate::error::Error;
+use crate::process::{ProcessMemory, read_f64, read_i32};
+use crate::stable::beatmap::from_first_beatmap_that_reads;
+use crate::stable::dotnet::{read_dotnet_string, read_pointer};
+use crate::stable::signatures::Slots;
+
+const LOCAL_OFFSET: u64 = 0x108; // 264, in the beatmap object
+
+const CONFIG_TABLE: u64 = 0x8; // 8
+const CONFIG_COUNT: u64 = 0x1C; // 28
+const ENTRIES_START: u64 = 0x8; // 8
+const ENTRY_SIZE: u64 = 0x10; // 16
+const ENTRY_VALUE: u64 = 0x4; // 4
+const BINDABLE_VALUE: u64 = 0x4; // 4
+
+/// osu! has a few hundred settings. Way more means we're reading garbage.
+const MAX_CONFIG_ENTRIES: i32 = 512;
+const OFFSET_KEY: &str = "Offset";
+/// Nobody plays with a 10 second offset, so anything past that is a bad read.
+const MAX_OFFSET_MS: f64 = 10_000.0;
+
+/// Both offsets, in milliseconds. The global one is a float because osu! stores it as one
+/// (and lazer has decimal offsets), so it's given back as is, not rounded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Offsets {
+    pub local_ms: i32,
+    pub global_ms: f64,
+}
+
+/// Reads both offsets at once.
+pub(crate) fn read_offsets(memory: &impl ProcessMemory, slots: &Slots) -> Result<Offsets, Error> {
+    Ok(Offsets {
+        local_ms: read_local_offset(memory, slots)?,
+        global_ms: read_global_offset(memory, slots)?,
+    })
+}
+
+/// The picked beatmap's own offset.
+pub(crate) fn read_local_offset(memory: &impl ProcessMemory, slots: &Slots) -> Result<i32, Error> {
+    from_first_beatmap_that_reads(memory, slots, |memory, object| {
+        Ok(read_i32(memory, object + LOCAL_OFFSET)?)
+    })
+}
+
+/// The global offset: walks osu!'s settings until the key is "Offset".
+pub(crate) fn read_global_offset(memory: &impl ProcessMemory, slots: &Slots) -> Result<f64, Error> {
+    let Some(slot) = slots.config else {
+        return Err(Error::SignatureNotFound("config"));
+    };
+    let settings = read_pointer(memory, slot)?;
+    let table = read_pointer(memory, settings + CONFIG_TABLE)?;
+    let count = read_i32(memory, settings + CONFIG_COUNT)?;
+    if !(0..=MAX_CONFIG_ENTRIES).contains(&count) {
+        return Err(Error::BadRead("the settings table size makes no sense"));
+    }
+    for index in 0..count as u64 {
+        let entry = table + ENTRIES_START + index * ENTRY_SIZE;
+        let Ok(key) = read_dotnet_string(memory, entry) else {
+            continue; // an empty spot in the table, the dictionary leaves those sometimes
+        };
+        if key == OFFSET_KEY {
+            return read_offset_value(memory, entry);
+        }
+    }
+    Err(Error::BadRead("no Offset setting"))
+}
+
+fn read_offset_value(memory: &impl ProcessMemory, entry: u64) -> Result<f64, Error> {
+    let bindable = read_pointer(memory, entry + ENTRY_VALUE)?;
+    let value = read_f64(memory, bindable + BINDABLE_VALUE)?;
+    if !value.is_finite() || value.abs() >= MAX_OFFSET_MS {
+        return Err(Error::BadRead("the global offset makes no sense"));
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::fake::FakeMemory;
+
+    const BEATMAP_SLOT: u64 = 0x1000;
+    const CONFIG_SLOT: u64 = 0x1100;
+    const BEATMAP_OBJECT: u64 = 0x2000;
+    const SETTINGS: u64 = 0x2400;
+    const TABLE: u64 = 0x3000;
+
+    fn put_dotnet_string(memory: &mut FakeMemory, at: u64, text: &str) {
+        let letters: Vec<u16> = text.encode_utf16().collect();
+        let mut bytes = vec![0u8; 4];
+        bytes.extend_from_slice(&(letters.len() as u32).to_le_bytes());
+        for letter in letters {
+            bytes.extend_from_slice(&letter.to_le_bytes());
+        }
+        memory.put(at, &bytes);
+    }
+
+    /// osu!'s settings: slot → settings object → table of 16-byte entries (key text, bindable).
+    fn fake_osu_with_settings(entries: &[(&str, f64)], count: i32) -> FakeMemory {
+        let mut memory = FakeMemory::new();
+        memory.put_u32(CONFIG_SLOT, SETTINGS as u32);
+        memory.put(SETTINGS, &[0u8; 0x20]);
+        memory.put_u32(SETTINGS + CONFIG_TABLE, TABLE as u32);
+        memory.put_u32(SETTINGS + CONFIG_COUNT, count as u32);
+        for (index, (key, value)) in entries.iter().enumerate() {
+            let entry = TABLE + ENTRIES_START + index as u64 * ENTRY_SIZE;
+            let key_at = 0x4000 + index as u64 * 0x100;
+            let bindable_at = 0x5000 + index as u64 * 0x100;
+            memory.put(entry, &[0u8; 16]);
+            memory.put_u32(entry, key_at as u32);
+            memory.put_u32(entry + ENTRY_VALUE, bindable_at as u32);
+            put_dotnet_string(&mut memory, key_at, key);
+            memory.put_f64(bindable_at + BINDABLE_VALUE, *value);
+        }
+        memory
+    }
+
+    fn put_local_offset(memory: &mut FakeMemory, offset: i32) {
+        memory.put_u32(BEATMAP_SLOT, BEATMAP_OBJECT as u32);
+        memory.put(BEATMAP_OBJECT, &[0u8; 0x120]);
+        memory.put_u32(BEATMAP_OBJECT + LOCAL_OFFSET, offset as u32);
+    }
+
+    fn slots() -> Slots {
+        Slots { beatmap: vec![BEATMAP_SLOT], screen: None, config: Some(CONFIG_SLOT) }
+    }
+
+    #[test]
+    fn reads_the_local_offset() {
+        let mut memory = FakeMemory::new();
+        put_local_offset(&mut memory, -36);
+        assert_eq!(read_local_offset(&memory, &slots()).unwrap(), -36);
+    }
+
+    #[test]
+    fn finds_the_offset_key_among_settings() {
+        let memory = fake_osu_with_settings(&[("Volume", 100.0), ("Offset", -12.0)], 2);
+        assert_eq!(read_global_offset(&memory, &slots()).unwrap(), -12.0);
+    }
+
+    #[test]
+    fn keeps_the_global_offset_unrounded() {
+        let memory = fake_osu_with_settings(&[("Offset", -12.5)], 1);
+        assert_eq!(read_global_offset(&memory, &slots()).unwrap(), -12.5);
+    }
+
+    #[test]
+    fn an_implausible_config_size_is_a_bad_read() {
+        let memory = fake_osu_with_settings(&[("Offset", -12.5)], 9999);
+        assert!(matches!(read_global_offset(&memory, &slots()), Err(Error::BadRead(_))));
+    }
+
+    #[test]
+    fn a_wild_offset_is_a_bad_read() {
+        for wild in [50_000.0, f64::NAN] {
+            let memory = fake_osu_with_settings(&[("Offset", wild)], 1);
+            assert!(matches!(read_global_offset(&memory, &slots()), Err(Error::BadRead(_))), "{wild}");
+        }
+    }
+
+    #[test]
+    fn a_missing_config_signature_names_it() {
+        let memory = FakeMemory::new();
+        let slots = Slots { beatmap: Vec::new(), screen: None, config: None };
+        assert!(matches!(
+            read_global_offset(&memory, &slots),
+            Err(Error::SignatureNotFound("config"))
+        ));
+    }
+
+    #[test]
+    fn reads_both_offsets_together() {
+        let mut memory = fake_osu_with_settings(&[("Offset", -12.5)], 1);
+        put_local_offset(&mut memory, -36);
+        assert_eq!(
+            read_offsets(&memory, &slots()).unwrap(),
+            Offsets { local_ms: -36, global_ms: -12.5 }
+        );
+    }
+}
