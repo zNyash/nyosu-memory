@@ -65,7 +65,8 @@ impl<M: ProcessMemory> Osu<M> {
         self.read(read_screen)
     }
 
-    /// The picked beatmap. `None` means it's changing right now: ask again in a moment.
+    /// The picked beatmap. `None` means there's nothing to show right now (the map is changing, or
+    /// no map is picked yet since osu! opened): ask again in a moment.
     ///
     /// A beatmap we haven't seen yet is read twice, 40 ms apart, so this call can take that long.
     pub fn beatmap(&mut self) -> Result<Option<Beatmap>, Error> {
@@ -237,6 +238,17 @@ mod tests {
             assert!(osu.screen().is_err());
         }
         assert_eq!(osu.screen().unwrap(), Screen::SongSelect);
+    }
+
+    #[test]
+    fn no_map_picked_yet_is_not_a_failure() {
+        let mut osu = Osu::attach(fake_osu()).unwrap();
+        osu.memory.put(BEATMAP_OBJECT, &[0u8; 0x120]); // osu! just opened: the beatmap object is empty
+
+        for _ in 0..RESCAN_AFTER_FAILURES + 5 {
+            assert_eq!(osu.beatmap().unwrap(), None);
+        }
+        assert_eq!(osu.failures_in_a_row, 0);
     }
 
     #[test]

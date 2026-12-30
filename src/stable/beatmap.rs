@@ -8,7 +8,7 @@
 //! ```
 
 use crate::error::Error;
-use crate::process::ProcessMemory;
+use crate::process::{ProcessMemory, read_u32};
 use crate::stable::dotnet::{read_dotnet_string, read_pointer};
 use crate::stable::signatures::Slots;
 
@@ -26,7 +26,8 @@ pub struct Beatmap {
 }
 
 /// Tries each beatmap slot in order and gives back the first beatmap that reads fine.
-pub(crate) fn read_beatmap(memory: &impl ProcessMemory, slots: &Slots) -> Result<Beatmap, Error> {
+/// `None` means no map is picked yet (osu! just opened).
+pub(crate) fn read_beatmap(memory: &impl ProcessMemory, slots: &Slots) -> Result<Option<Beatmap>, Error> {
     from_first_beatmap_that_reads(memory, slots, read_beatmap_fields)
 }
 
@@ -48,31 +49,38 @@ pub(crate) fn from_first_beatmap_that_reads<M: ProcessMemory, T>(
     Err(last_error)
 }
 
-fn read_beatmap_fields(memory: &impl ProcessMemory, object: u64) -> Result<Beatmap, Error> {
-    Ok(Beatmap {
+fn read_beatmap_fields(memory: &impl ProcessMemory, object: u64) -> Result<Option<Beatmap>, Error> {
+    // Right after osu! opens, the beatmap object is there but empty, so the md5 points nowhere.
+    if read_u32(memory, object + MD5)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Beatmap {
         md5: read_dotnet_string(memory, object + MD5)?,
         folder: read_dotnet_string(memory, object + FOLDER)?,
         file: read_dotnet_string(memory, object + FILE)?,
-    })
+    }))
 }
 
 /// Reads the beatmap, but only trusts a new one once two reads `pause` apart agree.
 ///
 /// osu! keeps running while we read, so one read can catch it halfway through switching maps
-/// (the new map's md5 with the old map's folder). `None` means "still changing, ask again".
+/// (the new map's md5 with the old map's folder). `None` means "nothing to show right now, ask
+/// again": either the map is still changing or no map is picked yet.
 pub(crate) fn settled_beatmap(
     memory: &impl ProcessMemory,
     slots: &Slots,
     last: Option<&Beatmap>,
     pause: impl FnOnce(),
 ) -> Result<Option<Beatmap>, Error> {
-    let current = read_beatmap(memory, slots)?;
+    let Some(current) = read_beatmap(memory, slots)? else {
+        return Ok(None); // no map picked yet, nothing to double check
+    };
     if last == Some(&current) {
         return Ok(Some(current)); // same map as last time, nothing to double check
     }
     pause();
     let again = read_beatmap(memory, slots)?;
-    if again == current {
+    if again.as_ref() == Some(&current) {
         Ok(Some(current))
     } else {
         Ok(None)
@@ -119,7 +127,7 @@ mod tests {
     #[test]
     fn reads_md5_folder_and_file() {
         let memory = fake_osu_with_beatmap("abc", "1 A - B", "A - B [Hard].osu");
-        assert_eq!(read_beatmap(&memory, &slots()).unwrap(), hard());
+        assert_eq!(read_beatmap(&memory, &slots()).unwrap(), Some(hard()));
     }
 
     #[test]
@@ -127,6 +135,19 @@ mod tests {
         let mut memory = FakeMemory::new();
         memory.put_u32(SLOT, 0); // osu! still loading
         assert!(matches!(read_beatmap(&memory, &slots()), Err(Error::BadRead(_))));
+    }
+
+    #[test]
+    fn an_empty_beatmap_object_means_no_map_picked_yet() {
+        let mut memory = FakeMemory::new();
+        memory.put_u32(SLOT, OBJECT as u32);
+        memory.put(OBJECT, &[0u8; 0x100]); // what osu! has right after it opens: no strings yet
+        let paused = Cell::new(false);
+
+        let settled = settled_beatmap(&memory, &slots(), None, || paused.set(true)).unwrap();
+
+        assert_eq!(settled, None);
+        assert!(!paused.get(), "nothing to double check, so no 40 ms wait");
     }
 
     #[test]

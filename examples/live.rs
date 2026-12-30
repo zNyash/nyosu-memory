@@ -32,7 +32,7 @@ fn main() {
         }
         match osu.beatmap() {
             Ok(Some(beatmap)) => println!("beatmap: {} ({})", beatmap.file, beatmap.md5),
-            Ok(None) => println!("beatmap: changing, ask again"),
+            Ok(None) => println!("beatmap: nothing yet (changing, or no map picked)"),
             Err(error) => println!("beatmap: {error}"),
         }
         match osu.offsets() {
