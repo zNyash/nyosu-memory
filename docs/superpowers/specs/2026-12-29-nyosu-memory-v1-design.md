@@ -162,7 +162,7 @@ decimal in a comment (`0x6C // 108`).
 ```rust
 let osu = Osu::find()?;            // Ok(None) when osu! isn't running
 let osu = Osu::find_in(osu_dir)?;  // the same, for one install folder
-let screen = osu.screen()?;        // Screen::SongSelect / Screen::Elsewhere
+let screen = osu.screen()?;        // Screen::MainMenu / SongSelect / Playing / ... / Unknown(n)
 let beatmap = osu.beatmap()?;      // Option<Beatmap { md5, folder, file }>
 let offsets = osu.offsets()?;      // Offsets { local_ms: i32, global_ms: f64 }
 ```
