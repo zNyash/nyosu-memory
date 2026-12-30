@@ -60,6 +60,9 @@ impl Pattern {
 
     /// Whether the pattern matches `memory` starting at `position`.
     fn matches_at(&self, memory: &[u8], position: usize) -> bool {
+        // `..` runs after `+`, so this is `position .. (position + len)`: a start and an end.
+        // With position 4 and a 3-byte pattern: 4..7, bytes 4, 5 and 6 (7 not included).
+        // `get` needs both numbers, like asking for "pages 4 to 7", not just "page 7".
         let Some(window) = memory.get(position..position + self.len()) else {
             return false; // the pattern would run past the end
         };
