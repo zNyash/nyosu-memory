@@ -48,7 +48,6 @@ impl Pattern {
         Ok(Pattern { bytes })
     }
 
-    /// How many bytes the pattern covers.
     pub fn len(&self) -> usize {
         self.bytes.len()
     }

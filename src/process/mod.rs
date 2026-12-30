@@ -16,9 +16,6 @@ pub struct Region {
 }
 
 /// Anything that can read another program's memory.
-///
-/// The real Linux reader, a Windows one later, and the fake used in tests all keep this promise,
-/// so the code that finds osu!'s values never needs to know which one it is talking to.
 pub trait ProcessMemory {
     /// Fills `buffer` with the bytes starting at `address`. Fails if any of them can't be read.
     fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()>;
@@ -30,7 +27,7 @@ pub trait ProcessMemory {
     fn is_alive(&self) -> bool;
 }
 
-/// Reads 4 bytes as an unsigned number. Smallest byte first (little-endian): that is how x86 CPUs store numbers, 32-bit and 64-bit alike.
+/// Reads 4 bytes as an unsigned number, smallest byte first (little-endian).
 pub fn read_u32(memory: &impl ProcessMemory, address: u64) -> io::Result<u32> {
     let mut bytes = [0u8; 4];
     memory.read(address, &mut bytes)?;
@@ -44,7 +41,7 @@ pub fn read_i32(memory: &impl ProcessMemory, address: u64) -> io::Result<i32> {
     Ok(i32::from_le_bytes(bytes))
 }
 
-/// Reads 8 bytes as a floating-point number (a number with a fractional part, like -12.5).
+/// Reads 8 bytes as a floating-point number.
 pub fn read_f64(memory: &impl ProcessMemory, address: u64) -> io::Result<f64> {
     let mut bytes = [0u8; 8];
     memory.read(address, &mut bytes)?;

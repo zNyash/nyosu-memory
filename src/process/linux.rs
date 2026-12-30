@@ -12,7 +12,7 @@ use std::os::unix::fs::FileExt;
 use super::find::is_running;
 use super::{ProcessMemory, Region};
 
-/// osu!'s memory, opened through `/proc`. Linux only, no `unsafe` anywhere.
+/// osu!'s memory, opened through `/proc`.
 pub struct LinuxMemory {
     pid: u32,
     mem: File,

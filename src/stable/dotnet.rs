@@ -10,7 +10,7 @@ const STRING_LETTERS: u64 = 0x8; // 8
 /// No file name or folder is anywhere near this long. Longer means we're reading garbage.
 const MAX_LETTERS: u32 = 512;
 
-/// Reads 4 bytes and treats them as an address. That's all a pointer is.
+/// Reads 4 bytes and treats them as an address.
 /// 0 means "nothing there yet", usually because osu! is still loading.
 pub(crate) fn read_pointer(memory: &impl ProcessMemory, address: u64) -> Result<u64, Error> {
     let pointer = read_u32(memory, address)?;
