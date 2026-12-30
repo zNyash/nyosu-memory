@@ -14,3 +14,7 @@ fake = []
 
 [dev-dependencies]
 tempfile = "3.27"
+
+[[example]]
+name = "walk"
+required-features = ["fake"]
