@@ -28,7 +28,7 @@ pub trait ProcessMemory {
     fn is_alive(&self) -> bool;
 }
 
-/// Reads 4 bytes as an unsigned number. Smallest byte first (little-endian), like every x86 program.
+/// Reads 4 bytes as an unsigned number. Smallest byte first (little-endian): that is how x86 CPUs store numbers, 32-bit and 64-bit alike.
 pub fn read_u32(memory: &impl ProcessMemory, address: u64) -> io::Result<u32> {
     let mut bytes = [0u8; 4];
     memory.read(address, &mut bytes)?;
