@@ -83,6 +83,7 @@ pub(crate) fn settled_beatmap(
 mod tests {
     use super::*;
     use crate::process::fake::FakeMemory;
+    use crate::stable::dotnet::put_dotnet_string;
     use crate::process::{ProcessMemory, Region};
     use std::cell::Cell;
     use std::io;
@@ -91,16 +92,6 @@ mod tests {
     const OBJECT: u64 = 0x2000;
 
     /// A .NET string object at `at`: [type pointer][length][UTF-16 letters].
-    fn put_dotnet_string(memory: &mut FakeMemory, at: u64, text: &str) {
-        let letters: Vec<u16> = text.encode_utf16().collect();
-        let mut bytes = vec![0u8; 4];
-        bytes.extend_from_slice(&(letters.len() as u32).to_le_bytes());
-        for letter in letters {
-            bytes.extend_from_slice(&letter.to_le_bytes());
-        }
-        memory.put(at, &bytes);
-    }
-
     /// The whole route: slot → beatmap object → three fields → three strings.
     fn fake_osu_with_beatmap(md5: &str, folder: &str, file: &str) -> FakeMemory {
         let mut memory = FakeMemory::new();

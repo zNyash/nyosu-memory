@@ -1,0 +1,249 @@
+//! `Osu`: the one thing apps use. It finds the signatures once, then reads values on demand.
+
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
+use crate::error::Error;
+use crate::process::ProcessMemory;
+use crate::process::find::{find_osu_pid, find_osu_pid_in};
+use crate::process::linux::LinuxMemory;
+use crate::stable::beatmap::{Beatmap, settled_beatmap};
+use crate::stable::offsets::{Offsets, read_offsets};
+use crate::stable::screen::{Screen, read_screen};
+use crate::stable::signatures::{Slots, find_slots};
+
+/// How long to wait before the second read of a new beatmap.
+const SETTLE: Duration = Duration::from_millis(40);
+/// osu! may still have been loading when we searched, so after this many failed reads in a row
+/// we search again.
+const RESCAN_AFTER_FAILURES: u32 = 20;
+
+/// A running osu! stable. Ask it for the screen, the beatmap or the offsets whenever you want.
+///
+/// `M` is where the memory comes from: the real game by default, `FakeMemory` in tests.
+pub struct Osu<M: ProcessMemory = LinuxMemory> {
+    memory: M,
+    slots: Slots,
+    last_beatmap: Option<Beatmap>,
+    failures_in_a_row: u32,
+}
+
+impl Osu<LinuxMemory> {
+    /// Finds the running osu! and attaches to it. `Ok(None)` means osu! isn't open.
+    pub fn find() -> Result<Option<Self>, Error> {
+        attach_to_pid(find_osu_pid())
+    }
+
+    /// Same as `find`, but only takes an osu! running from `install`
+    /// (for when you have more than one).
+    pub fn find_in(install: &Path) -> Result<Option<Self>, Error> {
+        attach_to_pid(find_osu_pid_in(install))
+    }
+}
+
+fn attach_to_pid(pid: Option<u32>) -> Result<Option<Osu>, Error> {
+    let Some(pid) = pid else {
+        return Ok(None);
+    };
+    let memory = LinuxMemory::open(pid)?;
+    Ok(Some(Osu::attach(memory)?))
+}
+
+impl<M: ProcessMemory> Osu<M> {
+    /// Searches the memory for the signatures (about 2 seconds on the real game) and keeps the slots.
+    pub fn attach(memory: M) -> Result<Self, Error> {
+        if !memory.is_alive() {
+            return Err(Error::NotRunning);
+        }
+        let slots = find_slots(&memory)?;
+        Ok(Self { memory, slots, last_beatmap: None, failures_in_a_row: 0 })
+    }
+
+    /// Which screen osu! is on.
+    pub fn screen(&mut self) -> Result<Screen, Error> {
+        self.read(read_screen)
+    }
+
+    /// The picked beatmap. `None` means it's changing right now: ask again in a moment.
+    ///
+    /// A beatmap we haven't seen yet is read twice, 40 ms apart, so this call can take that long.
+    pub fn beatmap(&mut self) -> Result<Option<Beatmap>, Error> {
+        let last = self.last_beatmap.take();
+        let result = self.read(|memory, slots| {
+            settled_beatmap(memory, slots, last.as_ref(), || thread::sleep(SETTLE))
+        });
+        self.last_beatmap = match &result {
+            Ok(Some(beatmap)) => Some(beatmap.clone()),
+            _ => last, // nothing new settled, so keep remembering the old one
+        };
+        result
+    }
+
+    /// The picked beatmap's local offset and the global offset.
+    pub fn offsets(&mut self) -> Result<Offsets, Error> {
+        self.read(read_offsets)
+    }
+
+    /// The signatures we couldn't find, like `["config"]`. Empty means everything works.
+    pub fn missing_signatures(&self) -> Vec<&'static str> {
+        self.slots.missing()
+    }
+
+    /// Every read goes through here: is osu! still open, then read, then count the failures.
+    fn read<T>(&mut self, read: impl FnOnce(&M, &Slots) -> Result<T, Error>) -> Result<T, Error> {
+        if !self.memory.is_alive() {
+            return Err(Error::NotRunning);
+        }
+        let result = read(&self.memory, &self.slots);
+        match result {
+            Ok(_) => self.failures_in_a_row = 0,
+            Err(_) => self.count_failure(),
+        }
+        result
+    }
+
+    fn count_failure(&mut self) {
+        self.failures_in_a_row += 1;
+        if self.failures_in_a_row < RESCAN_AFTER_FAILURES {
+            return;
+        }
+        self.failures_in_a_row = 0;
+        if let Ok(slots) = find_slots(&self.memory) {
+            self.slots = slots; // a search that fails keeps the old slots, and we try again in 20
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::fake::FakeMemory;
+    use crate::stable::dotnet::put_dotnet_string;
+
+    const SCREEN_CODE_AT: u64 = 0x1000;
+    const BEATMAP_CODE_AT: u64 = 0x1100;
+    const CONFIG_CODE_AT: u64 = 0x1200;
+    const SCREEN_SLOT: u64 = 0x8000;
+    const BEATMAP_SLOT: u64 = 0x8100;
+    const CONFIG_SLOT: u64 = 0x8200;
+    const BEATMAP_OBJECT: u64 = 0x9000;
+    const SETTINGS: u64 = 0xA000;
+    const TABLE: u64 = 0xB000;
+
+    /// The screen code with the slot written 4 bytes before it, like the real game.
+    fn put_screen(memory: &mut FakeMemory, screen: u32) {
+        let mut bytes = (SCREEN_SLOT as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[0x48, 0x83, 0xF8, 0x04, 0x73, 0x1E]);
+        memory.put(SCREEN_CODE_AT - 4, &bytes);
+        memory.put_u32(SCREEN_SLOT, screen);
+    }
+
+    /// The beatmap code (slot 12 bytes before it), the object and its three strings and local offset.
+    fn put_beatmap(memory: &mut FakeMemory) {
+        let mut bytes = (BEATMAP_SLOT as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[0xCC; 8]);
+        bytes.extend_from_slice(&[0xF8, 0x01, 0x74, 0x04, 0x83, 0x65]);
+        memory.put(BEATMAP_CODE_AT - 12, &bytes);
+        memory.put_u32(BEATMAP_SLOT, BEATMAP_OBJECT as u32);
+        let mut object = vec![0u8; 0x120];
+        object[0x6C..0x70].copy_from_slice(&0xC000u32.to_le_bytes());
+        object[0x78..0x7C].copy_from_slice(&0xC100u32.to_le_bytes());
+        object[0x90..0x94].copy_from_slice(&0xC200u32.to_le_bytes());
+        object[0x108..0x10C].copy_from_slice(&(-36i32).to_le_bytes());
+        memory.put(BEATMAP_OBJECT, &object);
+        put_dotnet_string(memory, 0xC000, "abc");
+        put_dotnet_string(memory, 0xC100, "1 A - B");
+        put_dotnet_string(memory, 0xC200, "A - B [Hard].osu");
+    }
+
+    /// The config code (slot 6 bytes in) and a settings table with one entry: "Offset" = -12.5.
+    fn put_config(memory: &mut FakeMemory) {
+        let mut code = vec![0x8D, 0x45, 0xEC, 0x50, 0x8B, 0x0D];
+        code.extend_from_slice(&(CONFIG_SLOT as u32).to_le_bytes());
+        code.extend_from_slice(&[
+            0x8B, 0xD7, 0x39, 0x09, 0xE8, 0, 0, 0, 0, 0x85, 0xC0, 0x74, 0, 0x8B, 0x4D, 0xEC,
+        ]);
+        memory.put(CONFIG_CODE_AT, &code);
+        memory.put_u32(CONFIG_SLOT, SETTINGS as u32);
+        let mut settings = vec![0u8; 0x20];
+        settings[0x8..0xC].copy_from_slice(&(TABLE as u32).to_le_bytes());
+        settings[0x1C..0x20].copy_from_slice(&1u32.to_le_bytes());
+        memory.put(SETTINGS, &settings);
+        let mut entry = vec![0u8; 0x10];
+        entry[0..4].copy_from_slice(&0xD000u32.to_le_bytes());
+        entry[4..8].copy_from_slice(&0xD100u32.to_le_bytes());
+        memory.put(TABLE + 0x8, &entry);
+        put_dotnet_string(memory, 0xD000, "Offset");
+        memory.put_f64(0xD100 + 0x4, -12.5);
+    }
+
+    fn fake_osu() -> FakeMemory {
+        let mut memory = FakeMemory::new();
+        put_screen(&mut memory, 5);
+        put_beatmap(&mut memory);
+        put_config(&mut memory);
+        memory
+    }
+
+    #[test]
+    fn attach_finds_the_slots_and_reads_the_screen() {
+        let mut osu = Osu::attach(fake_osu()).unwrap();
+        assert_eq!(osu.screen().unwrap(), Screen::SongSelect);
+    }
+
+    #[test]
+    fn reads_the_beatmap_and_offsets() {
+        let mut osu = Osu::attach(fake_osu()).unwrap();
+        let beatmap = osu.beatmap().unwrap().unwrap();
+        assert_eq!(beatmap.file, "A - B [Hard].osu");
+        assert_eq!(osu.offsets().unwrap(), Offsets { local_ms: -36, global_ms: -12.5 });
+    }
+
+    #[test]
+    fn calls_say_not_running_once_osu_is_gone() {
+        let mut osu = Osu::attach(fake_osu()).unwrap();
+        osu.memory.set_alive(false);
+        assert!(matches!(osu.screen(), Err(Error::NotRunning)));
+        assert!(matches!(osu.beatmap(), Err(Error::NotRunning)));
+        assert!(matches!(osu.offsets(), Err(Error::NotRunning)));
+    }
+
+    #[test]
+    fn attaching_to_a_closed_osu_says_not_running() {
+        let mut memory = fake_osu();
+        memory.set_alive(false);
+        assert!(matches!(Osu::attach(memory), Err(Error::NotRunning)));
+    }
+
+    #[test]
+    fn missing_signatures_lists_only_the_broken_ones() {
+        let mut memory = FakeMemory::new();
+        put_screen(&mut memory, 5);
+        put_beatmap(&mut memory);
+        let mut osu = Osu::attach(memory).unwrap();
+        assert_eq!(osu.missing_signatures(), vec!["config"]);
+        assert_eq!(osu.screen().unwrap(), Screen::SongSelect);
+    }
+
+    #[test]
+    fn searches_again_after_twenty_failed_reads() {
+        let mut memory = fake_osu();
+        put_screen(&mut memory, 9999); // still loading: the slot doesn't hold a screen yet
+        let mut osu = Osu::attach(memory).unwrap();
+        osu.memory.put_u32(SCREEN_SLOT, 5); // now it's loaded, but we searched too early
+
+        for _ in 0..RESCAN_AFTER_FAILURES {
+            assert!(osu.screen().is_err());
+        }
+        assert_eq!(osu.screen().unwrap(), Screen::SongSelect);
+    }
+
+    #[test]
+    fn a_good_read_resets_the_failure_count() {
+        let mut osu = Osu::attach(fake_osu()).unwrap();
+        osu.failures_in_a_row = RESCAN_AFTER_FAILURES - 1;
+        osu.screen().unwrap();
+        assert_eq!(osu.failures_in_a_row, 0);
+    }
+}

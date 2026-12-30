@@ -47,6 +47,22 @@ fn decode_utf16(bytes: &[u8]) -> Result<String, Error> {
     String::from_utf16(&letters).map_err(|_| Error::BadRead("broken UTF-16 in a string"))
 }
 
+/// Test helper: writes `text` at `at` the way .NET lays out a string (length at +4, letters at +8).
+#[cfg(test)]
+pub(crate) fn put_dotnet_string(
+    memory: &mut crate::process::fake::FakeMemory,
+    at: u64,
+    text: &str,
+) {
+    let letters: Vec<u16> = text.encode_utf16().collect();
+    let mut bytes = vec![0u8; STRING_LETTERS as usize];
+    bytes[STRING_LENGTH as usize..].copy_from_slice(&(letters.len() as u32).to_le_bytes());
+    for letter in letters {
+        bytes.extend_from_slice(&letter.to_le_bytes());
+    }
+    memory.put(at, &bytes);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

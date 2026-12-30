@@ -89,22 +89,13 @@ fn read_offset_value(memory: &impl ProcessMemory, entry: u64) -> Result<f64, Err
 mod tests {
     use super::*;
     use crate::process::fake::FakeMemory;
+    use crate::stable::dotnet::put_dotnet_string;
 
     const BEATMAP_SLOT: u64 = 0x1000;
     const CONFIG_SLOT: u64 = 0x1100;
     const BEATMAP_OBJECT: u64 = 0x2000;
     const SETTINGS: u64 = 0x2400;
     const TABLE: u64 = 0x3000;
-
-    fn put_dotnet_string(memory: &mut FakeMemory, at: u64, text: &str) {
-        let letters: Vec<u16> = text.encode_utf16().collect();
-        let mut bytes = vec![0u8; 4];
-        bytes.extend_from_slice(&(letters.len() as u32).to_le_bytes());
-        for letter in letters {
-            bytes.extend_from_slice(&letter.to_le_bytes());
-        }
-        memory.put(at, &bytes);
-    }
 
     /// osu!'s settings: slot → settings object → table of 16-byte entries (key text, bindable).
     fn fake_osu_with_settings(entries: &[(&str, f64)], count: i32) -> FakeMemory {
