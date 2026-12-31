@@ -175,20 +175,22 @@ impl<M: ProcessMemory> Osu<M> {
         self.slots.missing()
     }
 
-    /// Every read goes through here: is osu! still open, then read, then count the failures.
+    /// Every read goes through here: read, then count the failures. A good read already proves
+    /// osu! is open, so we only ask after a failed one (asking costs way more than reading).
     fn read<T>(
         &mut self,
         value: Value,
         read_value: impl FnOnce(&M, &Slots) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        if !self.memory.is_alive() {
-            return Err(Error::NotRunning);
-        }
         let result = read_value(&self.memory, &self.slots);
-        match result {
-            Ok(_) => self.failures.counter_of(value).good_read(),
-            Err(_) => self.count_failure_and_maybe_rescan(value),
+        if result.is_ok() {
+            self.failures.counter_of(value).good_read();
+            return result;
         }
+        if !self.memory.is_alive() {
+            return Err(Error::NotRunning); // it closed, so this failure doesn't count
+        }
+        self.count_failure_and_maybe_rescan(value);
         result
     }
 
@@ -209,8 +211,11 @@ impl<M: ProcessMemory> Osu<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::Region;
     use crate::process::fake::FakeMemory;
     use crate::stable::dotnet::put_dotnet_string;
+    use std::cell::Cell;
+    use std::io;
 
     const SCREEN_CODE_AT: u64 = 0x1000;
     const BEATMAP_CODE_AT: u64 = 0x1100;
@@ -304,6 +309,41 @@ mod tests {
         assert!(matches!(osu.screen(), Err(Error::NotRunning)));
         assert!(matches!(osu.beatmap(), Err(Error::NotRunning)));
         assert!(matches!(osu.offsets(), Err(Error::NotRunning)));
+    }
+
+    /// Counts how often someone asks whether osu! is still open.
+    struct CountingMemory {
+        memory: FakeMemory,
+        alive_checks: Cell<u32>,
+    }
+
+    impl ProcessMemory for CountingMemory {
+        fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.memory.read(address, buffer)
+        }
+        fn regions(&self) -> io::Result<Vec<Region>> {
+            self.memory.regions()
+        }
+        fn is_alive(&self) -> bool {
+            self.alive_checks.set(self.alive_checks.get() + 1);
+            self.memory.is_alive()
+        }
+    }
+
+    #[test]
+    fn a_good_read_does_not_check_if_osu_is_open() {
+        let memory = CountingMemory {
+            memory: fake_osu(),
+            alive_checks: Cell::new(0),
+        };
+        let mut osu = Osu::attach(memory).unwrap();
+        let checks_after_attach = osu.memory.alive_checks.get();
+
+        for _ in 0..10 {
+            osu.screen().unwrap();
+        }
+
+        assert_eq!(osu.memory.alive_checks.get(), checks_after_attach);
     }
 
     #[test]

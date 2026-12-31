@@ -58,6 +58,12 @@ impl Default for FakeMemory {
 
 impl ProcessMemory for FakeMemory {
     fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if !self.alive {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the program is closed",
+            ));
+        }
         for (index, slot) in buffer.iter_mut().enumerate() {
             let byte_address = address + index as u64;
             let Some(byte) = self.bytes.get(&byte_address) else {
@@ -77,5 +83,19 @@ impl ProcessMemory for FakeMemory {
 
     fn is_alive(&self) -> bool {
         self.alive
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::read_u32;
+
+    #[test]
+    fn a_closed_program_cannot_be_read() {
+        let mut memory = FakeMemory::new();
+        memory.put_u32(0x1000, 5);
+        memory.set_alive(false);
+        assert!(read_u32(&memory, 0x1000).is_err());
     }
 }
