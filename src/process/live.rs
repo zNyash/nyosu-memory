@@ -3,7 +3,7 @@
 
 use std::io;
 
-use read_process_memory::{CopyAddress, ProcessHandle};
+use read_process_memory::{CopyAddress, Pid, ProcessHandle};
 
 use super::find::is_running;
 use super::{ProcessMemory, Region};
@@ -18,7 +18,8 @@ impl LiveMemory {
     /// Opens the program with this pid for reading.
     pub fn open(pid: u32) -> io::Result<Self> {
         check_we_may_read(pid)?;
-        let handle = ProcessHandle::try_from(library_pid(pid)?)?;
+        let system_pid = to_system_pid(pid)?;
+        let handle = ProcessHandle::try_from(system_pid)?;
         Ok(Self { pid, handle })
     }
 }
@@ -30,7 +31,7 @@ impl ProcessMemory for LiveMemory {
     }
 
     fn regions(&self) -> io::Result<Vec<Region>> {
-        let maps = proc_maps::get_process_maps(library_pid(self.pid)?)?;
+        let maps = proc_maps::get_process_maps(to_system_pid(self.pid)?)?;
         Ok(maps
             .iter()
             .map(|map| Region {
@@ -46,23 +47,24 @@ impl ProcessMemory for LiveMemory {
     }
 }
 
-/// Linux only says no at the first read, and the search skips reads that fail, so without this a
-/// refusal would look like "couldn't find the signatures". Opening `mem` asks the same permission.
+/// Asks Linux for permission now, by opening the program's memory file and closing it again.
+/// Without this we'd only get the "no" while searching, and the search skips whatever it can't read,
+/// so you'd see "signatures not found" instead of "access denied".
 #[cfg(target_os = "linux")]
 fn check_we_may_read(pid: u32) -> io::Result<()> {
     std::fs::File::open(format!("/proc/{pid}/mem"))?;
     Ok(())
 }
 
-/// Windows already says no when the program is opened.
+/// Nothing to check: on Windows, `ProcessHandle::try_from` already asks for permission.
 #[cfg(windows)]
 fn check_we_may_read(_pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// The crates want the pid as the system's own number type, which differs between Linux and Windows.
-fn library_pid(pid: u32) -> io::Result<read_process_memory::Pid> {
-    read_process_memory::Pid::try_from(pid).map_err(|_| out_of_range("pid"))
+/// Converts our pid to the number type the crates want: `i32` on Linux, `u32` on Windows.
+fn to_system_pid(pid: u32) -> io::Result<Pid> {
+    Pid::try_from(pid).map_err(|_| out_of_range("pid"))
 }
 
 fn out_of_range(what: &str) -> io::Error {
