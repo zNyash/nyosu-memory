@@ -126,7 +126,11 @@ mod tests {
     }
 
     fn slots() -> Slots {
-        Slots { beatmap: vec![BEATMAP_SLOT], screen: None, config: Some(CONFIG_SLOT) }
+        Slots {
+            beatmap: vec![BEATMAP_SLOT],
+            screen: None,
+            config: Some(CONFIG_SLOT),
+        }
     }
 
     #[test]
@@ -151,21 +155,34 @@ mod tests {
     #[test]
     fn an_implausible_config_size_is_a_bad_read() {
         let memory = fake_osu_with_settings(&[("Offset", -12.5)], 9999);
-        assert!(matches!(read_global_offset(&memory, &slots()), Err(Error::BadRead(_))));
+        assert!(matches!(
+            read_global_offset(&memory, &slots()),
+            Err(Error::BadRead(_))
+        ));
     }
 
     #[test]
     fn a_wild_offset_is_a_bad_read() {
         for wild in [50_000.0, f64::NAN] {
             let memory = fake_osu_with_settings(&[("Offset", wild)], 1);
-            assert!(matches!(read_global_offset(&memory, &slots()), Err(Error::BadRead(_))), "{wild}");
+            assert!(
+                matches!(
+                    read_global_offset(&memory, &slots()),
+                    Err(Error::BadRead(_))
+                ),
+                "{wild}"
+            );
         }
     }
 
     #[test]
     fn a_missing_config_signature_names_it() {
         let memory = FakeMemory::new();
-        let slots = Slots { beatmap: Vec::new(), screen: None, config: None };
+        let slots = Slots {
+            beatmap: Vec::new(),
+            screen: None,
+            config: None,
+        };
         assert!(matches!(
             read_global_offset(&memory, &slots),
             Err(Error::SignatureNotFound("config"))
@@ -178,7 +195,10 @@ mod tests {
         put_local_offset(&mut memory, -36);
         assert_eq!(
             read_offsets(&memory, &slots()).unwrap(),
-            Offsets { local_ms: -36, global_ms: -12.5 }
+            Offsets {
+                local_ms: -36,
+                global_ms: -12.5
+            }
         );
     }
 }

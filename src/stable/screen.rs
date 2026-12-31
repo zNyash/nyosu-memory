@@ -119,7 +119,11 @@ mod tests {
     use crate::stable::signatures::Slots;
 
     fn slots_with_screen_at(slot: u64) -> Slots {
-        Slots { beatmap: Vec::new(), screen: Some(slot), config: None }
+        Slots {
+            beatmap: Vec::new(),
+            screen: Some(slot),
+            config: None,
+        }
     }
 
     fn screen_for(number: u32) -> Screen {
@@ -170,14 +174,25 @@ mod tests {
     fn song_selects_are_the_screens_where_you_pick_a_map() {
         for number in 0..=24 {
             let expected = [4, 5, 12, 13].contains(&number);
-            assert_eq!(screen_for(number).is_song_select(), expected, "screen {number}");
+            assert_eq!(
+                screen_for(number).is_song_select(),
+                expected,
+                "screen {number}"
+            );
         }
     }
 
     #[test]
     fn reading_the_screen_without_its_signature_names_it() {
         let memory = FakeMemory::new();
-        let slots = Slots { beatmap: Vec::new(), screen: None, config: None };
-        assert!(matches!(read_screen(&memory, &slots), Err(Error::SignatureNotFound("screen"))));
+        let slots = Slots {
+            beatmap: Vec::new(),
+            screen: None,
+            config: None,
+        };
+        assert!(matches!(
+            read_screen(&memory, &slots),
+            Err(Error::SignatureNotFound("screen"))
+        ));
     }
 }

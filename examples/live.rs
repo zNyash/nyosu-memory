@@ -37,7 +37,10 @@ fn main() {
         }
         match osu.offsets() {
             Ok(offsets) => {
-                println!("offsets: local {} ms, global {} ms", offsets.local_ms, offsets.global_ms)
+                println!(
+                    "offsets: local {} ms, global {} ms",
+                    offsets.local_ms, offsets.global_ms
+                )
             }
             Err(error) => println!("offsets: {error}"),
         }

@@ -122,7 +122,15 @@ fn find_patterns_in_chunks(
             continue;
         }
         let end = region.end.min(below);
-        search_region(memory, region.start, end, patterns, max_matches, chunk_size, &mut matches);
+        search_region(
+            memory,
+            region.start,
+            end,
+            patterns,
+            max_matches,
+            chunk_size,
+            &mut matches,
+        );
         if every_list_is_full(&matches, max_matches) {
             break;
         }
@@ -205,7 +213,11 @@ fn find_in_chunk(
 }
 
 fn longest_pattern(patterns: &[&Pattern]) -> usize {
-    patterns.iter().map(|pattern| pattern.len()).max().unwrap_or(0)
+    patterns
+        .iter()
+        .map(|pattern| pattern.len())
+        .max()
+        .unwrap_or(0)
 }
 
 fn every_list_is_full(matches: &[Vec<u64>], max_matches: usize) -> bool {
@@ -260,7 +272,10 @@ mod tests {
     #[test]
     fn stops_at_max_matches() {
         let mut memory = FakeMemory::new();
-        memory.put(0x1000, &[0xF8, 0x01, 0xF8, 0x01, 0xF8, 0x01, 0xF8, 0x01, 0xF8, 0x01]);
+        memory.put(
+            0x1000,
+            &[0xF8, 0x01, 0xF8, 0x01, 0xF8, 0x01, 0xF8, 0x01, 0xF8, 0x01],
+        );
         let pattern = Pattern::parse("F8 01").unwrap();
 
         let matches = find_patterns(&memory, &[&pattern], 2, BELOW_4_GB).unwrap();
@@ -339,7 +354,8 @@ mod tests {
         ];
         let pattern_refs: Vec<&Pattern> = patterns.iter().collect();
 
-        let matches = find_patterns_in_chunks(&memory, &pattern_refs, 1_000, BELOW_4_GB, 64).unwrap();
+        let matches =
+            find_patterns_in_chunks(&memory, &pattern_refs, 1_000, BELOW_4_GB, 64).unwrap();
 
         let expected: Vec<Vec<u64>> = patterns
             .iter()

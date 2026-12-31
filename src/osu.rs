@@ -57,7 +57,12 @@ impl<M: ProcessMemory> Osu<M> {
             return Err(Error::NotRunning);
         }
         let slots = find_slots(&memory)?;
-        Ok(Self { memory, slots, last_beatmap: None, failures_in_a_row: 0 })
+        Ok(Self {
+            memory,
+            slots,
+            last_beatmap: None,
+            failures_in_a_row: 0,
+        })
     }
 
     /// Which screen osu! is on.
@@ -198,7 +203,13 @@ mod tests {
         let mut osu = Osu::attach(fake_osu()).unwrap();
         let beatmap = osu.beatmap().unwrap().unwrap();
         assert_eq!(beatmap.file, "A - B [Hard].osu");
-        assert_eq!(osu.offsets().unwrap(), Offsets { local_ms: -36, global_ms: -12.5 });
+        assert_eq!(
+            osu.offsets().unwrap(),
+            Offsets {
+                local_ms: -36,
+                global_ms: -12.5
+            }
+        );
     }
 
     #[test]

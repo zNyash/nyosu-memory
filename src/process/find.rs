@@ -102,7 +102,11 @@ mod tests {
         let folder = proc_root.join(pid.to_string());
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("comm"), format!("{name}\n")).unwrap();
-        fs::write(folder.join("status"), format!("Name:\t{name}\nVmRSS:\t  {memory_kb} kB\n")).unwrap();
+        fs::write(
+            folder.join("status"),
+            format!("Name:\t{name}\nVmRSS:\t  {memory_kb} kB\n"),
+        )
+        .unwrap();
     }
 
     #[test]

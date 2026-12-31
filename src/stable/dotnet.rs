@@ -79,7 +79,10 @@ mod tests {
     fn a_null_pointer_is_a_bad_read() {
         let mut memory = FakeMemory::new();
         memory.put_u32(0x10, 0);
-        assert!(matches!(read_pointer(&memory, 0x10), Err(Error::BadRead(_))));
+        assert!(matches!(
+            read_pointer(&memory, 0x10),
+            Err(Error::BadRead(_))
+        ));
     }
 
     #[test]
@@ -96,7 +99,10 @@ mod tests {
         let mut memory = FakeMemory::new();
         memory.put_u32(0x10, 0x500);
         memory.put_u32(0x504, 5_000_000);
-        assert!(matches!(read_dotnet_string(&memory, 0x10), Err(Error::BadRead(_))));
+        assert!(matches!(
+            read_dotnet_string(&memory, 0x10),
+            Err(Error::BadRead(_))
+        ));
     }
 
     #[test]

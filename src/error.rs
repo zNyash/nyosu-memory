@@ -22,7 +22,10 @@ impl fmt::Display for Error {
         match self {
             Error::NotRunning => write!(formatter, "osu! isn't running"),
             Error::SignatureNotFound(name) => {
-                write!(formatter, "couldn't find the {name} signature, did osu! update?")
+                write!(
+                    formatter,
+                    "couldn't find the {name} signature, did osu! update?"
+                )
             }
             Error::BadRead(what) => write!(formatter, "read something that makes no sense: {what}"),
             Error::Io(error) => write!(formatter, "couldn't read osu!'s memory: {error}"),

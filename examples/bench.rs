@@ -33,9 +33,18 @@ fn main() {
         let _ = osu.offsets();
     });
 
-    println!("attach (median of {ATTACH_RUNS}):          {} ms", median(&mut attach_times).as_millis());
-    println!("screen() per read:              {:.2} µs", micros(screen_time));
-    println!("beatmap() + offsets() per read: {:.2} µs", micros(beatmap_and_offsets_time));
+    println!(
+        "attach (median of {ATTACH_RUNS}):          {} ms",
+        median(&mut attach_times).as_millis()
+    );
+    println!(
+        "screen() per read:              {:.2} µs",
+        micros(screen_time)
+    );
+    println!(
+        "beatmap() + offsets() per read: {:.2} µs",
+        micros(beatmap_and_offsets_time)
+    );
     println!("peak memory:                    {}", peak_memory());
 }
 

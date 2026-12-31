@@ -57,7 +57,12 @@ pub(crate) fn find_slots(memory: &impl ProcessMemory) -> io::Result<Slots> {
     let beatmap = known_pattern(BEATMAP_CODE);
     let screen = known_pattern(SCREEN_CODE);
     let config = known_pattern(CONFIG_CODE);
-    let matches = find_patterns(memory, &[&beatmap, &screen, &config], MAX_MATCHES, BELOW_4_GB)?;
+    let matches = find_patterns(
+        memory,
+        &[&beatmap, &screen, &config],
+        MAX_MATCHES,
+        BELOW_4_GB,
+    )?;
     Ok(Slots {
         beatmap: beatmap_slots(memory, &matches[0]),
         screen: screen_slot(memory, &matches[1]),

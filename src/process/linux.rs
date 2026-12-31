@@ -73,8 +73,16 @@ mod tests {
         assert_eq!(
             parse_maps(text),
             vec![
-                Region { start: 0x40_0000, end: 0x45_2000, readable: true },
-                Region { start: 0x7f00, end: 0x8000, readable: false },
+                Region {
+                    start: 0x40_0000,
+                    end: 0x45_2000,
+                    readable: true
+                },
+                Region {
+                    start: 0x7f00,
+                    end: 0x8000,
+                    readable: false
+                },
             ]
         );
     }
