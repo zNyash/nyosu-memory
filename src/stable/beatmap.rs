@@ -20,8 +20,11 @@ const FILE: u64 = 0x90; // 144
 /// The picked beatmap: its md5 (osu!'s id for the file), its folder in Songs, and its .osu file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Beatmap {
+    /// The md5 of the .osu file, like `"d41d8cd98f00b204e9800998ecf8427e"`.
     pub md5: String,
+    /// The map's folder inside Songs.
     pub folder: String,
+    /// The .osu file's name inside that folder.
     pub file: String,
 }
 

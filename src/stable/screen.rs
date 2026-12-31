@@ -10,29 +10,52 @@ use crate::stable::signatures::Slots;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive] // osu! could add screens, and adding one here then won't break apps
 pub enum Screen {
-    MainMenu,              // 0
-    Editor,                // 1
-    Playing,               // 2
-    Exiting,               // 3, the goodbye screen when you close osu!
-    EditorSongSelect,      // 4, picking a map to edit
-    SongSelect,            // 5
-    Drawings,              // 6, tournament drawings
-    Results,               // 7, the ranking panel after a play
-    Updating,              // 8
-    Busy,                  // 9
-    MultiplayerLobby,      // 11, the list of rooms
-    MultiplayerRoom,       // 12, inside a room
-    MultiplayerSongSelect, // 13, the host picking a map
-    MultiplayerResults,    // 14
-    OsuDirect,             // 15
-    OffsetWizard,          // 16
-    TagCoopResults,        // 17
-    TeamResults,           // 18
-    ImportingBeatmaps,     // 19
-    PackageUpdater,        // 20
-    Benchmark,             // 21
-    Tournament,            // 22
-    Charts,                // 23
+    /// The main menu (0).
+    MainMenu,
+    /// The editor, with a map open (1).
+    Editor,
+    /// In a play, solo or multiplayer (2).
+    Playing,
+    /// The goodbye screen when you close osu! (3).
+    Exiting,
+    /// Picking a map to edit (4).
+    EditorSongSelect,
+    /// Solo song select (5).
+    SongSelect,
+    /// Tournament drawings (6).
+    Drawings,
+    /// The ranking panel after a play (7).
+    Results,
+    /// osu! is updating itself (8).
+    Updating,
+    /// osu!'s busy screen (9).
+    Busy,
+    /// The multiplayer lobby, the list of rooms (11).
+    MultiplayerLobby,
+    /// Inside a multiplayer room (12).
+    MultiplayerRoom,
+    /// The host picking a map in multiplayer (13).
+    MultiplayerSongSelect,
+    /// The ranking panel after a multiplayer play (14).
+    MultiplayerResults,
+    /// osu!direct, the in-game map downloader (15).
+    OsuDirect,
+    /// The offset wizard (16).
+    OffsetWizard,
+    /// Results of a tag co-op play (17).
+    TagCoopResults,
+    /// Results of a team play (18).
+    TeamResults,
+    /// osu! is importing beatmaps (19).
+    ImportingBeatmaps,
+    /// The package updater (20).
+    PackageUpdater,
+    /// osu!'s benchmark (21).
+    Benchmark,
+    /// The tournament client (22).
+    Tournament,
+    /// The charts screen (23).
+    Charts,
     /// A number we don't have a name for (osu! itself calls 10 "unknown").
     Unknown(u32),
 }

@@ -1,13 +1,16 @@
 //! Reads values from a running osu! stable: the screen, the picked beatmap and the offsets.
 
-pub mod error;
+#![warn(missing_docs)]
+
+mod error;
 mod osu;
-pub mod process;
-pub mod scan;
+mod process;
+mod scan;
 mod stable;
 
 pub use error::Error;
 pub use osu::Osu;
+pub use process::linux::LinuxMemory;
 pub use process::{ProcessMemory, Region};
 pub use stable::beatmap::Beatmap;
 pub use stable::offsets::Offsets;

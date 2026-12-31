@@ -52,11 +52,6 @@ impl Pattern {
         self.bytes.len()
     }
 
-    /// Always false: `parse` refuses empty patterns.
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
     /// The first byte that isn't a `??`, and how far into the pattern it sits.
     /// `"?? F8 01"` gives `Some((1, 0xF8))`.
     fn first_fixed_byte(&self) -> Option<(usize, u8)> {

@@ -10,8 +10,11 @@ use std::io;
 /// One stretch of addresses the program has mapped, from `start` up to (not including) `end`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Region {
+    /// The first address in the region.
     pub start: u64,
+    /// The first address past the region.
     pub end: u64,
+    /// Whether we're allowed to read it (the `r` in `/proc/<pid>/maps`).
     pub readable: bool,
 }
 

@@ -4,26 +4,23 @@
 use std::time::{Duration, Instant};
 
 use nyosu_memory::Osu;
-use nyosu_memory::process::find::find_osu_pid;
-use nyosu_memory::process::linux::LinuxMemory;
 
 const ATTACH_RUNS: usize = 5;
 const SCREEN_READS: usize = 10_000;
 const BEATMAP_AND_OFFSETS_READS: usize = 1_000;
 
 fn main() {
-    let Some(pid) = find_osu_pid() else {
-        eprintln!("osu! isn't running. Open it and try again.");
-        return;
-    };
-
     let mut attach_times = Vec::new();
     let mut osu = None;
     for _ in 0..ATTACH_RUNS {
-        let memory = LinuxMemory::open(pid).expect("can't open osu!'s memory");
         let started = Instant::now();
-        osu = Some(Osu::attach(memory).expect("can't attach"));
+        let found = Osu::find().expect("can't attach");
         attach_times.push(started.elapsed());
+        let Some(found) = found else {
+            eprintln!("osu! isn't running. Open it and try again.");
+            return;
+        };
+        osu = Some(found);
     }
     let mut osu = osu.expect("ATTACH_RUNS is above 0");
 
