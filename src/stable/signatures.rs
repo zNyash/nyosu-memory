@@ -36,6 +36,19 @@ pub(crate) struct Slots {
 }
 
 impl Slots {
+    /// Takes what a new search found, and keeps the old slots for what it didn't find.
+    pub fn update_with(&mut self, found: Slots) {
+        if !found.beatmap.is_empty() {
+            self.beatmap = found.beatmap;
+        }
+        if found.screen.is_some() {
+            self.screen = found.screen;
+        }
+        if found.config.is_some() {
+            self.config = found.config;
+        }
+    }
+
     /// The names of the signatures we couldn't find, like `["config"]`.
     pub fn missing(&self) -> Vec<&'static str> {
         let mut missing = Vec::new();

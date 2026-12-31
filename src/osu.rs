@@ -18,6 +18,8 @@ const SETTLE: Duration = Duration::from_millis(40);
 /// osu! may still have been loading when we searched, so after this many failed reads in a row
 /// we search again.
 const RESCAN_AFTER_FAILURES: u32 = 20;
+/// A signature that stays missing makes the wait double each time, up to here.
+const MAX_RESCAN_AFTER_FAILURES: u32 = 640;
 
 /// A running osu! stable. Ask it for the screen, the beatmap or the offsets whenever you want.
 ///
@@ -26,7 +28,81 @@ pub struct Osu<M: ProcessMemory = LinuxMemory> {
     memory: M,
     slots: Slots,
     last_beatmap: Option<Beatmap>,
-    failures_in_a_row: u32,
+    failures: Failures,
+}
+
+/// The things apps can ask for. Each one counts its own failed reads.
+#[derive(Debug, Clone, Copy)]
+enum Value {
+    Screen,
+    Beatmap,
+    Offsets,
+}
+
+impl Value {
+    /// Whether a signature this value needs was never found.
+    fn is_missing_a_signature(self, slots: &Slots) -> bool {
+        match self {
+            Value::Screen => slots.screen.is_none(),
+            Value::Beatmap => slots.beatmap.is_empty(),
+            Value::Offsets => slots.beatmap.is_empty() || slots.config.is_none(),
+        }
+    }
+}
+
+/// One counter per value, so a good screen read doesn't hide a broken offsets read.
+#[derive(Default)]
+struct Failures {
+    screen: FailureCounter,
+    beatmap: FailureCounter,
+    offsets: FailureCounter,
+}
+
+impl Failures {
+    fn counter_of(&mut self, value: Value) -> &mut FailureCounter {
+        match value {
+            Value::Screen => &mut self.screen,
+            Value::Beatmap => &mut self.beatmap,
+            Value::Offsets => &mut self.offsets,
+        }
+    }
+}
+
+/// How many reads of one value failed in a row, and how many it takes to search again.
+struct FailureCounter {
+    in_a_row: u32,
+    rescan_at: u32,
+}
+
+impl Default for FailureCounter {
+    fn default() -> Self {
+        Self {
+            in_a_row: 0,
+            rescan_at: RESCAN_AFTER_FAILURES,
+        }
+    }
+}
+
+impl FailureCounter {
+    /// A good read starts everything over.
+    fn good_read(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Counts one failed read. `true` means it's time to search again.
+    fn failed_read(&mut self) -> bool {
+        self.in_a_row += 1;
+        if self.in_a_row < self.rescan_at {
+            return false;
+        }
+        self.in_a_row = 0;
+        true
+    }
+
+    /// Searching didn't help, so wait twice as long before blocking on another search.
+    fn wait_longer(&mut self) {
+        self.rescan_at = (self.rescan_at * 2).min(MAX_RESCAN_AFTER_FAILURES);
+    }
 }
 
 impl Osu<LinuxMemory> {
@@ -61,13 +137,13 @@ impl<M: ProcessMemory> Osu<M> {
             memory,
             slots,
             last_beatmap: None,
-            failures_in_a_row: 0,
+            failures: Failures::default(),
         })
     }
 
     /// Which screen osu! is on.
     pub fn screen(&mut self) -> Result<Screen, Error> {
-        self.read(read_screen)
+        self.read(Value::Screen, read_screen)
     }
 
     /// The picked beatmap. `None` means there's nothing to show right now (the map is changing, or
@@ -76,7 +152,7 @@ impl<M: ProcessMemory> Osu<M> {
     /// A beatmap we haven't seen yet is read twice, 40 ms apart, so this call can take that long.
     pub fn beatmap(&mut self) -> Result<Option<Beatmap>, Error> {
         let last = self.last_beatmap.take();
-        let result = self.read(|memory, slots| {
+        let result = self.read(Value::Beatmap, |memory, slots| {
             settled_beatmap(memory, slots, last.as_ref(), || thread::sleep(SETTLE))
         });
         self.last_beatmap = match &result {
@@ -88,7 +164,7 @@ impl<M: ProcessMemory> Osu<M> {
 
     /// The picked beatmap's local offset and the global offset.
     pub fn offsets(&mut self) -> Result<Offsets, Error> {
-        self.read(read_offsets)
+        self.read(Value::Offsets, read_offsets)
     }
 
     /// The signatures we couldn't find, like `["config"]`. Empty means everything works.
@@ -97,26 +173,32 @@ impl<M: ProcessMemory> Osu<M> {
     }
 
     /// Every read goes through here: is osu! still open, then read, then count the failures.
-    fn read<T>(&mut self, read: impl FnOnce(&M, &Slots) -> Result<T, Error>) -> Result<T, Error> {
+    fn read<T>(
+        &mut self,
+        value: Value,
+        read: impl FnOnce(&M, &Slots) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         if !self.memory.is_alive() {
             return Err(Error::NotRunning);
         }
         let result = read(&self.memory, &self.slots);
         match result {
-            Ok(_) => self.failures_in_a_row = 0,
-            Err(_) => self.count_failure(),
+            Ok(_) => self.failures.counter_of(value).good_read(),
+            Err(_) => self.count_failure_and_maybe_rescan(value),
         }
         result
     }
 
-    fn count_failure(&mut self) {
-        self.failures_in_a_row += 1;
-        if self.failures_in_a_row < RESCAN_AFTER_FAILURES {
+    fn count_failure_and_maybe_rescan(&mut self, value: Value) {
+        if !self.failures.counter_of(value).failed_read() {
             return;
         }
-        self.failures_in_a_row = 0;
-        if let Ok(slots) = find_slots(&self.memory) {
-            self.slots = slots; // a search that fails keeps the old slots, and we try again in 20
+        // A search that fails keeps the old slots, and we try again later.
+        if let Ok(found) = find_slots(&self.memory) {
+            self.slots.update_with(found);
+        }
+        if value.is_missing_a_signature(&self.slots) {
+            self.failures.counter_of(value).wait_longer();
         }
     }
 }
@@ -259,14 +341,75 @@ mod tests {
         for _ in 0..RESCAN_AFTER_FAILURES + 5 {
             assert_eq!(osu.beatmap().unwrap(), None);
         }
-        assert_eq!(osu.failures_in_a_row, 0);
+        assert_eq!(osu.failures.beatmap.in_a_row, 0);
     }
 
     #[test]
     fn a_good_read_resets_the_failure_count() {
         let mut osu = Osu::attach(fake_osu()).unwrap();
-        osu.failures_in_a_row = RESCAN_AFTER_FAILURES - 1;
+        osu.failures.screen.in_a_row = RESCAN_AFTER_FAILURES - 1;
         osu.screen().unwrap();
-        assert_eq!(osu.failures_in_a_row, 0);
+        assert_eq!(osu.failures.screen.in_a_row, 0);
+    }
+
+    fn fake_osu_without_config() -> FakeMemory {
+        let mut memory = FakeMemory::new();
+        put_screen(&mut memory, 5);
+        put_beatmap(&mut memory);
+        memory
+    }
+
+    #[test]
+    fn a_missing_config_is_searched_again_even_while_the_screen_reads_fine() {
+        let mut osu = Osu::attach(fake_osu_without_config()).unwrap();
+        put_config(&mut osu.memory); // it was there all along, we just searched too early
+
+        for _ in 0..RESCAN_AFTER_FAILURES {
+            assert!(osu.screen().is_ok());
+            assert!(osu.offsets().is_err());
+        }
+        assert!(osu.offsets().is_ok());
+    }
+
+    #[test]
+    fn a_rescan_that_finds_less_keeps_the_old_slots() {
+        let mut osu = Osu::attach(fake_osu()).unwrap();
+        // The next search finds nothing: both codes are gone and the screen number is junk.
+        osu.memory.put(BEATMAP_CODE_AT, &[0u8; 6]);
+        osu.memory.put(CONFIG_CODE_AT, &[0u8; 32]);
+        osu.memory.put_u32(SCREEN_SLOT, 9999);
+        osu.memory.put_u32(BEATMAP_SLOT, 0); // makes beatmap() fail, which starts the search
+
+        for _ in 0..RESCAN_AFTER_FAILURES {
+            assert!(osu.beatmap().is_err());
+        }
+
+        assert_eq!(osu.missing_signatures(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_signature_that_stays_missing_waits_longer_before_the_next_rescan() {
+        let mut osu = Osu::attach(fake_osu_without_config()).unwrap();
+        for _ in 0..RESCAN_AFTER_FAILURES {
+            assert!(osu.offsets().is_err()); // the last one searches again and finds nothing
+        }
+        put_config(&mut osu.memory);
+
+        for call in 1..=RESCAN_AFTER_FAILURES * 2 {
+            assert!(
+                osu.offsets().is_err(),
+                "searched again too early, before call {call}"
+            );
+        }
+        assert!(osu.offsets().is_ok());
+    }
+
+    #[test]
+    fn the_wait_before_a_rescan_stops_growing_at_640() {
+        let mut counter = FailureCounter::default();
+        for _ in 0..10 {
+            counter.wait_longer();
+        }
+        assert_eq!(counter.rescan_at, 640);
     }
 }
