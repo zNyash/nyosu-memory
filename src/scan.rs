@@ -159,12 +159,12 @@ fn search_region(
     while chunk_start < end {
         let bytes_left = (end - chunk_start) as usize;
         let chunk = &mut buffer[..bytes_left.min(chunk_size + overlap)];
-        if memory.read(chunk_start, chunk).is_err() {
-            return; // unreadable: skip the rest of this region
-        }
-        let positions = chunk.len().min(chunk_size);
-        for (pattern, found) in patterns.iter().zip(matches.iter_mut()) {
-            find_in_chunk(pattern, chunk, positions, chunk_start, max_matches, found);
+        // An unreadable chunk is skipped on its own, the rest of the region still gets searched.
+        if memory.read(chunk_start, chunk).is_ok() {
+            let positions = chunk.len().min(chunk_size);
+            for (pattern, found) in patterns.iter().zip(matches.iter_mut()) {
+                find_in_chunk(pattern, chunk, positions, chunk_start, max_matches, found);
+            }
         }
         chunk_start += chunk_size as u64;
     }
@@ -227,6 +227,7 @@ fn every_list_is_full(matches: &[Vec<u64>], max_matches: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::Region;
     use crate::process::fake::FakeMemory;
 
     const BELOW_4_GB: u64 = 1 << 32;
@@ -362,6 +363,45 @@ mod tests {
             .map(|pattern| every_byte_matches(&bytes, pattern, 0x1000))
             .collect();
         assert_eq!(matches, expected);
+    }
+
+    /// A `FakeMemory` that reports one big region, so there can be a hole in the middle of it.
+    struct OneRegion {
+        memory: FakeMemory,
+        region: Region,
+    }
+
+    impl ProcessMemory for OneRegion {
+        fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.memory.read(address, buffer)
+        }
+        fn regions(&self) -> io::Result<Vec<Region>> {
+            Ok(vec![self.region.clone()])
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn an_unreadable_chunk_only_skips_that_chunk() {
+        let mut memory = FakeMemory::new();
+        memory.put(0x1000, &[0u8; 11]); // the first chunk of 8, plus the 3 overlap bytes
+        // nothing from 0x100B to 0x100F, so reading the second chunk fails
+        memory.put(0x1010, &[0x00, 0x00, 0xF8, 0x01, 0x74, 0x04, 0x00, 0x00]);
+        let memory = OneRegion {
+            memory,
+            region: Region {
+                start: 0x1000,
+                end: 0x1018,
+                readable: true,
+            },
+        };
+        let pattern = Pattern::parse("F8 01 74 04").unwrap();
+
+        let matches = find_patterns_in_chunks(&memory, &[&pattern], 10, BELOW_4_GB, 8).unwrap();
+
+        assert_eq!(matches, vec![vec![0x1012]]);
     }
 
     /// Bytes that look random but are the same every run, with few values so patterns show up often.
