@@ -10,18 +10,18 @@ use crate::process::{ProcessMemory, read_u32};
 use crate::scan::{Pattern, find_patterns};
 
 /// All from tosu (`packages/tosu/src/memory/stable.ts`).
-pub(crate) const BEATMAP_CODE: &str = "F8 01 74 04 83 65";
-pub(crate) const BEATMAP_SLOT_BEFORE: u64 = 0xC; // 12
-pub(crate) const SCREEN_CODE: &str = "48 83 F8 04 73 1E";
-pub(crate) const SCREEN_SLOT_BEFORE: u64 = 0x4; // 4
-pub(crate) const CONFIG_CODE: &str =
+const BEATMAP_CODE: &str = "F8 01 74 04 83 65";
+const BEATMAP_SLOT_BEFORE: u64 = 0xC; // 12
+const SCREEN_CODE: &str = "48 83 F8 04 73 1E";
+const SCREEN_SLOT_BEFORE: u64 = 0x4; // 4
+const CONFIG_CODE: &str =
     "8D 45 EC 50 8B 0D ?? ?? ?? ?? 8B D7 39 09 E8 ?? ?? ?? ?? 85 C0 74 ?? 8B 4D EC";
-pub(crate) const CONFIG_SLOT_AFTER: u64 = 0x6; // 6
+const CONFIG_SLOT_AFTER: u64 = 0x6; // 6
 
 /// A short pattern can show up in unrelated code too, so we look at a few matches.
-pub(crate) const MAX_MATCHES: usize = 24;
-/// osu! has about 30 screens; a bigger number means we found the wrong code.
-pub(crate) const LAST_SCREEN: u32 = 30;
+const MAX_MATCHES: usize = 24;
+/// The highest known screen is 23; 30 leaves room for new ones.
+const MAX_SCREEN_NUMBER: u32 = 30;
 /// osu! stable is 32-bit, so its code can't be above 4 GB.
 const BELOW_4_GB: u64 = 1 << 32;
 
@@ -29,7 +29,8 @@ const BELOW_4_GB: u64 = 1 << 32;
 /// (after an osu! update) doesn't take the others down with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Slots {
-    /// Every candidate, in match order. Task 7 picks the one that leads to a real beatmap.
+    /// Every candidate, in match order. The beatmap reader uses the first one that leads to a
+    /// real beatmap.
     pub beatmap: Vec<u64>,
     pub screen: Option<u64>,
     pub config: Option<u64>,
@@ -110,7 +111,7 @@ fn screen_slot(memory: &impl ProcessMemory, matches: &[u64]) -> Option<u64> {
             continue;
         };
         if let Ok(number) = read_u32(memory, slot)
-            && number <= LAST_SCREEN
+            && number <= MAX_SCREEN_NUMBER
         {
             return Some(slot);
         }

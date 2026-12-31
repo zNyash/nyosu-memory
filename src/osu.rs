@@ -14,7 +14,7 @@ use crate::stable::screen::{Screen, read_screen};
 use crate::stable::signatures::{Slots, find_slots};
 
 /// How long to wait before the second read of a new beatmap.
-const SETTLE: Duration = Duration::from_millis(40);
+const PAUSE_BEFORE_SECOND_BEATMAP_READ: Duration = Duration::from_millis(40);
 /// osu! may still have been loading when we searched, so after this many failed reads in a row
 /// we search again.
 const RESCAN_AFTER_FAILURES: u32 = 20;
@@ -151,9 +151,12 @@ impl<M: ProcessMemory> Osu<M> {
     ///
     /// A beatmap we haven't seen yet is read twice, 40 ms apart, so this call can take that long.
     pub fn beatmap(&mut self) -> Result<Option<Beatmap>, Error> {
+        // Take it out so the closure can borrow it while `self.read` borrows `self` mutably.
         let last = self.last_beatmap.take();
         let result = self.read(Value::Beatmap, |memory, slots| {
-            settled_beatmap(memory, slots, last.as_ref(), || thread::sleep(SETTLE))
+            settled_beatmap(memory, slots, last.as_ref(), || {
+                thread::sleep(PAUSE_BEFORE_SECOND_BEATMAP_READ)
+            })
         });
         self.last_beatmap = match &result {
             Ok(Some(beatmap)) => Some(beatmap.clone()),
@@ -176,12 +179,12 @@ impl<M: ProcessMemory> Osu<M> {
     fn read<T>(
         &mut self,
         value: Value,
-        read: impl FnOnce(&M, &Slots) -> Result<T, Error>,
+        read_value: impl FnOnce(&M, &Slots) -> Result<T, Error>,
     ) -> Result<T, Error> {
         if !self.memory.is_alive() {
             return Err(Error::NotRunning);
         }
-        let result = read(&self.memory, &self.slots);
+        let result = read_value(&self.memory, &self.slots);
         match result {
             Ok(_) => self.failures.counter_of(value).good_read(),
             Err(_) => self.count_failure_and_maybe_rescan(value),

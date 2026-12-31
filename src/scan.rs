@@ -55,10 +55,12 @@ impl Pattern {
     /// The first byte that isn't a `??`, and how far into the pattern it sits.
     /// `"?? F8 01"` gives `Some((1, 0xF8))`.
     fn first_fixed_byte(&self) -> Option<(usize, u8)> {
-        self.bytes
-            .iter()
-            .enumerate()
-            .find_map(|(index, byte)| byte.map(|byte| (index, byte)))
+        for (index, byte) in self.bytes.iter().enumerate() {
+            if let Some(byte) = byte {
+                return Some((index, *byte));
+            }
+        }
+        None
     }
 
     /// Whether the pattern matches `memory` starting at `position`.
@@ -95,7 +97,7 @@ fn parse_one_byte(word: &str) -> Result<Option<u8>, PatternError> {
     }
 }
 
-/// Searches every readable region below `below` for all `patterns` in one pass.
+/// Searches every readable region below `below_address` for all `patterns` in one pass.
 ///
 /// Returns one list per pattern, in the same order, each in address order and at most
 /// `max_matches` long. A region that can't be read is skipped.
@@ -103,9 +105,9 @@ pub fn find_patterns(
     memory: &impl ProcessMemory,
     patterns: &[&Pattern],
     max_matches: usize,
-    below: u64,
+    below_address: u64,
 ) -> io::Result<Vec<Vec<u64>>> {
-    find_patterns_in_chunks(memory, patterns, max_matches, below, CHUNK_SIZE)
+    find_patterns_in_chunks(memory, patterns, max_matches, below_address, CHUNK_SIZE)
 }
 
 /// `find_patterns` with the chunk size chosen by the caller, so tests can use tiny chunks.
@@ -113,15 +115,15 @@ fn find_patterns_in_chunks(
     memory: &impl ProcessMemory,
     patterns: &[&Pattern],
     max_matches: usize,
-    below: u64,
+    below_address: u64,
     chunk_size: usize,
 ) -> io::Result<Vec<Vec<u64>>> {
     let mut matches = vec![Vec::new(); patterns.len()];
     for region in memory.regions()? {
-        if !region.readable || region.start >= below {
+        if !region.readable || region.start >= below_address {
             continue;
         }
-        let end = region.end.min(below);
+        let end = region.end.min(below_address);
         search_region(
             memory,
             region.start,
@@ -161,16 +163,23 @@ fn search_region(
         let chunk = &mut buffer[..bytes_left.min(chunk_size + overlap)];
         // An unreadable chunk is skipped on its own, the rest of the region still gets searched.
         if memory.read(chunk_start, chunk).is_ok() {
-            let positions = chunk.len().min(chunk_size);
+            let match_start_count = chunk.len().min(chunk_size);
             for (pattern, found) in patterns.iter().zip(matches.iter_mut()) {
-                find_in_chunk(pattern, chunk, positions, chunk_start, max_matches, found);
+                find_in_chunk(
+                    pattern,
+                    chunk,
+                    match_start_count,
+                    chunk_start,
+                    max_matches,
+                    found,
+                );
             }
         }
         chunk_start += chunk_size as u64;
     }
 }
 
-/// Records every match of `pattern` that starts in `chunk[..positions]`.
+/// Records every match of `pattern` that starts in `chunk[..match_start_count]`.
 ///
 /// Instead of trying the whole pattern at every byte, it jumps straight to the next spot holding
 /// the pattern's first fixed byte and only checks the whole pattern there. Every other spot would
@@ -178,37 +187,58 @@ fn search_region(
 fn find_in_chunk(
     pattern: &Pattern,
     chunk: &[u8],
-    positions: usize,
+    match_start_count: usize,
     chunk_start: u64,
     max_matches: usize,
     found: &mut Vec<u64>,
 ) {
-    let Some((offset, byte)) = pattern.first_fixed_byte() else {
-        // only `??`s: nothing to jump to, so check every spot the old way
-        for position in 0..positions {
-            if found.len() >= max_matches {
-                return;
-            }
-            if pattern.matches_at(chunk, position) {
-                found.push(chunk_start + position as u64);
-            }
-        }
+    let Some((fixed_byte_index, byte)) = pattern.first_fixed_byte() else {
+        // only `??`s: nothing to jump to
+        find_by_checking_every_byte(
+            pattern,
+            chunk,
+            match_start_count,
+            chunk_start,
+            max_matches,
+            found,
+        );
         return;
     };
-    let search_end = (positions + offset).min(chunk.len());
+    let search_end = (match_start_count + fixed_byte_index).min(chunk.len());
     let mut position = 0;
-    while position < positions && found.len() < max_matches {
-        let Some(rest) = chunk.get(position + offset..search_end) else {
+    while position < match_start_count && found.len() < max_matches {
+        let Some(rest) = chunk.get(position + fixed_byte_index..search_end) else {
             return;
         };
         let Some(distance) = rest.iter().position(|&candidate| candidate == byte) else {
             return; // the byte isn't anywhere in the rest of this chunk
         };
+        // `rest` starts at `position + fixed_byte_index`, so moving `position` by `distance`
+        // puts the pattern's fixed byte right on the byte we found.
         position += distance;
         if pattern.matches_at(chunk, position) {
             found.push(chunk_start + position as u64);
         }
         position += 1; // matches can overlap, so keep going from the very next byte
+    }
+}
+
+/// The slow way, for a pattern that is all `??`.
+fn find_by_checking_every_byte(
+    pattern: &Pattern,
+    chunk: &[u8],
+    match_start_count: usize,
+    chunk_start: u64,
+    max_matches: usize,
+    found: &mut Vec<u64>,
+) {
+    for position in 0..match_start_count {
+        if found.len() >= max_matches {
+            return;
+        }
+        if pattern.matches_at(chunk, position) {
+            found.push(chunk_start + position as u64);
+        }
     }
 }
 

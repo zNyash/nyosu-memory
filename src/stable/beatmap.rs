@@ -96,13 +96,13 @@ fn read_beatmap_fields(memory: &impl ProcessMemory, object: u64) -> Result<Optio
 pub(crate) fn settled_beatmap(
     memory: &impl ProcessMemory,
     slots: &Slots,
-    last: Option<&Beatmap>,
+    already_known: Option<&Beatmap>,
     pause: impl FnOnce(),
 ) -> Result<Option<Beatmap>, Error> {
     let Some(current) = read_beatmap(memory, slots)? else {
         return Ok(None); // no map picked yet, nothing to double check
     };
-    if last == Some(&current) {
+    if already_known == Some(&current) {
         return Ok(Some(current)); // same map as last time, nothing to double check
     }
     pause();
@@ -126,7 +126,6 @@ mod tests {
     const SLOT: u64 = 0x1000;
     const OBJECT: u64 = 0x2000;
 
-    /// A .NET string object at `at`: [type pointer][length][UTF-16 letters].
     /// The whole route: slot → beatmap object → three fields → three strings.
     fn fake_osu_with_beatmap(md5: &str, folder: &str, file: &str) -> FakeMemory {
         let mut memory = FakeMemory::new();
@@ -151,7 +150,7 @@ mod tests {
         }
     }
 
-    fn hard() -> Beatmap {
+    fn hard_beatmap() -> Beatmap {
         Beatmap {
             md5: "abc".into(),
             folder: "1 A - B".into(),
@@ -162,11 +161,14 @@ mod tests {
     #[test]
     fn reads_md5_folder_and_file() {
         let memory = fake_osu_with_beatmap("abc", "1 A - B", "A - B [Hard].osu");
-        assert_eq!(read_beatmap(&memory, &slots()).unwrap(), Some(hard()));
+        assert_eq!(
+            read_beatmap(&memory, &slots()).unwrap(),
+            Some(hard_beatmap())
+        );
     }
 
     #[test]
-    fn beatmap_is_none_while_the_slot_is_null() {
+    fn a_null_slot_is_a_bad_read() {
         let mut memory = FakeMemory::new();
         memory.put_u32(SLOT, 0); // osu! still loading
         assert!(matches!(
@@ -193,10 +195,12 @@ mod tests {
         let memory = fake_osu_with_beatmap("abc", "1 A - B", "A - B [Hard].osu");
         let paused = Cell::new(false);
 
-        let settled =
-            settled_beatmap(&memory, &slots(), Some(&hard()), || paused.set(true)).unwrap();
+        let settled = settled_beatmap(&memory, &slots(), Some(&hard_beatmap()), || {
+            paused.set(true)
+        })
+        .unwrap();
 
-        assert_eq!(settled, Some(hard()));
+        assert_eq!(settled, Some(hard_beatmap()));
         assert!(!paused.get());
     }
 
@@ -207,7 +211,7 @@ mod tests {
 
         let settled = settled_beatmap(&memory, &slots(), None, || paused.set(true)).unwrap();
 
-        assert_eq!(settled, Some(hard()));
+        assert_eq!(settled, Some(hard_beatmap()));
         assert!(paused.get());
     }
 

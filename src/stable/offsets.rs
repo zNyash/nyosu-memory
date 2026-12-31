@@ -17,10 +17,12 @@ use crate::stable::signatures::Slots;
 
 const LOCAL_OFFSET: u64 = 0x108; // 264, in the beatmap object
 
-const CONFIG_TABLE: u64 = 0x8; // 8
-const CONFIG_COUNT: u64 = 0x1C; // 28
+const SETTINGS_TABLE: u64 = 0x8; // 8
+const SETTINGS_COUNT: u64 = 0x1C; // 28
+/// The entries come after the array's header (type + length).
 const ENTRIES_START: u64 = 0x8; // 8
 const ENTRY_SIZE: u64 = 0x10; // 16
+const ENTRY_KEY: u64 = 0x0; // 0
 const ENTRY_VALUE: u64 = 0x4; // 4
 const BINDABLE_VALUE: u64 = 0x4; // 4
 
@@ -53,6 +55,7 @@ pub(crate) fn read_local_offset(memory: &impl ProcessMemory, slots: &Slots) -> R
     let Some(picked) = pick_beatmap(memory, slots)? else {
         return Ok(0); // no map picked yet, so there's no local offset
     };
+    // `?` turns the io error into our Error
     Ok(read_i32(memory, picked.object + LOCAL_OFFSET)?)
 }
 
@@ -62,14 +65,14 @@ pub(crate) fn read_global_offset(memory: &impl ProcessMemory, slots: &Slots) -> 
         return Err(Error::SignatureNotFound("config"));
     };
     let settings = read_pointer(memory, slot)?;
-    let table = read_pointer(memory, settings + CONFIG_TABLE)?;
-    let count = read_i32(memory, settings + CONFIG_COUNT)?;
+    let table = read_pointer(memory, settings + SETTINGS_TABLE)?;
+    let count = read_i32(memory, settings + SETTINGS_COUNT)?;
     if !(0..=MAX_CONFIG_ENTRIES).contains(&count) {
         return Err(Error::BadRead("the settings table size makes no sense"));
     }
     for index in 0..count as u64 {
         let entry = table + ENTRIES_START + index * ENTRY_SIZE;
-        let Ok(key) = read_dotnet_string(memory, entry) else {
+        let Ok(key) = read_dotnet_string(memory, entry + ENTRY_KEY) else {
             continue; // an empty spot in the table, the dictionary leaves those sometimes
         };
         if key == OFFSET_KEY {
@@ -106,8 +109,8 @@ mod tests {
         let mut memory = FakeMemory::new();
         memory.put_u32(CONFIG_SLOT, SETTINGS as u32);
         memory.put(SETTINGS, &[0u8; 0x20]);
-        memory.put_u32(SETTINGS + CONFIG_TABLE, TABLE as u32);
-        memory.put_u32(SETTINGS + CONFIG_COUNT, count as u32);
+        memory.put_u32(SETTINGS + SETTINGS_TABLE, TABLE as u32);
+        memory.put_u32(SETTINGS + SETTINGS_COUNT, count as u32);
         for (index, (key, value)) in entries.iter().enumerate() {
             let entry = TABLE + ENTRIES_START + index as u64 * ENTRY_SIZE;
             let key_at = 0x4000 + index as u64 * 0x100;

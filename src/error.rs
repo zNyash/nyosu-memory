@@ -5,6 +5,7 @@ use std::io;
 
 /// Everything that can go wrong, as a list apps can `match` on.
 #[derive(Debug)]
+#[non_exhaustive] // a new kind of error later won't break apps
 pub enum Error {
     /// osu! isn't open (or just closed).
     NotRunning,
@@ -13,7 +14,7 @@ pub enum Error {
     /// We read something that makes no sense, like a null pointer or a string a million letters
     /// long. Usually osu! is still loading, or we followed the wrong path.
     BadRead(&'static str),
-    /// Linux said no while reading.
+    /// The OS refused the read.
     Io(io::Error),
 }
 
