@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::error::Error;
 use crate::process::ProcessMemory;
 use crate::process::find::{find_osu_pid, find_osu_pid_in};
-use crate::process::linux::LinuxMemory;
+use crate::process::live::LiveMemory;
 use crate::stable::beatmap::{Beatmap, settled_beatmap};
 use crate::stable::offsets::{Offsets, read_offsets};
 use crate::stable::screen::{Screen, read_screen};
@@ -24,7 +24,7 @@ const MAX_RESCAN_AFTER_FAILURES: u32 = 640;
 /// A running osu! stable. Ask it for the screen, the beatmap or the offsets whenever you want.
 ///
 /// `M` is where the memory comes from: the real game by default, `FakeMemory` in tests.
-pub struct Osu<M: ProcessMemory = LinuxMemory> {
+pub struct Osu<M: ProcessMemory = LiveMemory> {
     memory: M,
     slots: Slots,
     last_beatmap: Option<Beatmap>,
@@ -105,7 +105,7 @@ impl FailureCounter {
     }
 }
 
-impl Osu<LinuxMemory> {
+impl Osu<LiveMemory> {
     /// Finds the running osu! and attaches to it. `Ok(None)` means osu! isn't open.
     pub fn find() -> Result<Option<Self>, Error> {
         attach_to_pid(find_osu_pid())
@@ -122,7 +122,7 @@ fn attach_to_pid(pid: Option<u32>) -> Result<Option<Osu>, Error> {
     let Some(pid) = pid else {
         return Ok(None);
     };
-    let memory = LinuxMemory::open(pid)?;
+    let memory = LiveMemory::open(pid)?;
     Ok(Some(Osu::attach(memory)?))
 }
 

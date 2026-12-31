@@ -3,7 +3,7 @@
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod find;
-pub mod linux;
+pub mod live;
 
 use std::io;
 
@@ -14,7 +14,7 @@ pub struct Region {
     pub start: u64,
     /// The first address past the region.
     pub end: u64,
-    /// Whether we're allowed to read it (the `r` in `/proc/<pid>/maps`).
+    /// Whether the system lets us read it.
     pub readable: bool,
 }
 
