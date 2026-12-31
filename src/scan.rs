@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io;
+use std::ops::Range;
 
 use crate::process::ProcessMemory;
 
@@ -119,6 +120,9 @@ fn find_patterns_in_chunks(
     chunk_size: usize,
 ) -> io::Result<Vec<Vec<u64>>> {
     let mut matches = vec![Vec::new(); patterns.len()];
+    // One buffer for every region. It has `longest pattern - 1` extra bytes, see `search_region`.
+    let overlap = longest_pattern(patterns).saturating_sub(1);
+    let mut buffer = vec![0u8; chunk_size + overlap];
     for region in memory.regions()? {
         if !region.readable || region.start >= below_address {
             continue;
@@ -126,11 +130,11 @@ fn find_patterns_in_chunks(
         let end = region.end.min(below_address);
         search_region(
             memory,
-            region.start,
-            end,
+            region.start..end,
             patterns,
             max_matches,
             chunk_size,
+            &mut buffer,
             &mut matches,
         );
         if every_list_is_full(&matches, max_matches) {
@@ -140,27 +144,26 @@ fn find_patterns_in_chunks(
     Ok(matches)
 }
 
-/// Reads `start..end` one chunk at a time and records every match.
+/// Reads the `addresses` one chunk at a time and records every match.
 ///
-/// Each read takes `chunk_size` bytes plus `longest pattern - 1` extra bytes, so a match that
+/// Each read fills the `buffer`: `chunk_size` bytes plus `longest pattern - 1` extra bytes, so a match that
 /// starts near the end of one chunk is still read whole. Only matches that *start* inside the
 /// chunk's own `chunk_size` bytes count; the rest are found by the next chunk, so nothing is
 /// found twice.
 fn search_region(
     memory: &impl ProcessMemory,
-    start: u64,
-    end: u64,
+    addresses: Range<u64>,
     patterns: &[&Pattern],
     max_matches: usize,
     chunk_size: usize,
+    buffer: &mut [u8],
     matches: &mut [Vec<u64>],
 ) {
-    let overlap = longest_pattern(patterns).saturating_sub(1);
-    let mut buffer = vec![0u8; chunk_size + overlap];
-    let mut chunk_start = start;
-    while chunk_start < end {
-        let bytes_left = (end - chunk_start) as usize;
-        let chunk = &mut buffer[..bytes_left.min(chunk_size + overlap)];
+    let mut chunk_start = addresses.start;
+    while chunk_start < addresses.end {
+        let bytes_left = (addresses.end - chunk_start) as usize;
+        let chunk_length = bytes_left.min(buffer.len());
+        let chunk = &mut buffer[..chunk_length];
         // An unreadable chunk is skipped on its own, the rest of the region still gets searched.
         if memory.read(chunk_start, chunk).is_ok() {
             let match_start_count = chunk.len().min(chunk_size);
