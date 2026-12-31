@@ -14,7 +14,10 @@ pub enum Error {
     /// We read something that makes no sense, like a null pointer or a string a million letters
     /// long. Usually osu! is still loading, or we followed the wrong path.
     BadRead(&'static str),
-    /// The OS refused the read.
+    /// The system won't let us read osu!. On Windows that usually means osu! runs as admin and
+    /// the app doesn't.
+    AccessDenied,
+    /// Any other error from the system.
     Io(io::Error),
 }
 
@@ -29,6 +32,10 @@ impl fmt::Display for Error {
                 )
             }
             Error::BadRead(what) => write!(formatter, "read something that makes no sense: {what}"),
+            Error::AccessDenied => write!(
+                formatter,
+                "the system won't let us read osu!, is it running as admin?"
+            ),
             Error::Io(error) => write!(formatter, "couldn't read osu!'s memory: {error}"),
         }
     }
@@ -46,6 +53,26 @@ impl std::error::Error for Error {
 /// Lets `?` turn an `io::Error` into our `Error` by itself.
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return Error::AccessDenied;
+        }
         Error::Io(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_read_is_access_denied() {
+        let error = Error::from(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(matches!(error, Error::AccessDenied));
+    }
+
+    #[test]
+    fn other_io_errors_stay_io() {
+        let error = Error::from(io::Error::from(io::ErrorKind::InvalidInput));
+        assert!(matches!(error, Error::Io(_)));
     }
 }

@@ -1,5 +1,6 @@
 //! Prints what osu! shows, once a second. Run it with osu! open: `cargo run --release --example live`.
 
+use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,11 +11,11 @@ fn main() {
     let mut osu = match Osu::find() {
         Ok(Some(osu)) => osu,
         Ok(None) => {
-            eprintln!("osu! isn't running. Open it and try again.");
+            wait_for_enter_after("osu! isn't running. Open it and try again.");
             return;
         }
         Err(error) => {
-            eprintln!("Couldn't attach to osu!: {error}");
+            wait_for_enter_after(&format!("Couldn't attach to osu!: {error}"));
             return;
         }
     };
@@ -47,4 +48,12 @@ fn main() {
         println!();
         thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// A double click opens a window that closes together with the program, so say why we can't go on
+/// and wait until it's read.
+fn wait_for_enter_after(reason: &str) {
+    eprintln!("{reason}");
+    eprintln!("Press Enter to close.");
+    let _ = io::stdin().read_line(&mut String::new()); // nothing to do if this fails, we're closing
 }

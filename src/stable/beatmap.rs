@@ -65,6 +65,12 @@ pub(crate) fn pick_beatmap(
     Err(last_error)
 }
 
+/// Whether a whole map reads fine behind this slot. An empty object is `false`: no map is picked
+/// yet, so it can't prove anything.
+pub(crate) fn leads_to_a_beatmap(memory: &impl ProcessMemory, slot: u64) -> bool {
+    matches!(read_beatmap_behind(memory, slot), Ok(Some(_)))
+}
+
 fn read_beatmap_behind(
     memory: &impl ProcessMemory,
     slot: u64,
