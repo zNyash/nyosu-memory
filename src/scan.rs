@@ -213,7 +213,7 @@ fn find_in_chunk(
         let Some(rest) = chunk.get(position + fixed_byte_index..search_end) else {
             return;
         };
-        let Some(distance) = rest.iter().position(|&candidate| candidate == byte) else {
+        let Some(distance) = memchr::memchr(byte, rest) else {
             return; // the byte isn't anywhere in the rest of this chunk
         };
         // `rest` starts at `position + fixed_byte_index`, so moving `position` by `distance`
