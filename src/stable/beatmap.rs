@@ -28,31 +28,52 @@ pub struct Beatmap {
     pub file: String,
 }
 
-/// Tries each beatmap slot in order and gives back the first beatmap that reads fine.
-/// `None` means no map is picked yet (osu! just opened).
+/// The beatmap object everything is read from, with the map that's in it.
+pub(crate) struct PickedBeatmap {
+    pub object: u64,
+    pub beatmap: Beatmap,
+}
+
+/// The picked beatmap. `None` means no map is picked yet (osu! just opened).
 pub(crate) fn read_beatmap(
     memory: &impl ProcessMemory,
     slots: &Slots,
 ) -> Result<Option<Beatmap>, Error> {
-    from_first_beatmap_that_reads(memory, slots, read_beatmap_fields)
+    let picked = pick_beatmap(memory, slots)?;
+    Ok(picked.map(|picked| picked.beatmap))
 }
 
-/// Runs `read` on the beatmap object behind each slot, in order, and gives back the first result
-/// that works. All failing gives back the last error; no slots at all is `SignatureNotFound`.
-pub(crate) fn from_first_beatmap_that_reads<M: ProcessMemory, T>(
-    memory: &M,
+/// Tries each beatmap slot in order and takes the first one with a map that reads fine.
+/// `None` means the objects are there but empty. All failing gives back the last error;
+/// no slots at all is `SignatureNotFound`.
+pub(crate) fn pick_beatmap(
+    memory: &impl ProcessMemory,
     slots: &Slots,
-    read: impl Fn(&M, u64) -> Result<T, Error>,
-) -> Result<T, Error> {
+) -> Result<Option<PickedBeatmap>, Error> {
+    let mut found_an_empty_object = false;
     let mut last_error = Error::SignatureNotFound("beatmap");
     for &slot in &slots.beatmap {
-        let result = read_pointer(memory, slot).and_then(|object| read(memory, object));
-        match result {
-            Ok(value) => return Ok(value),
+        match read_beatmap_behind(memory, slot) {
+            Ok(Some(picked)) => return Ok(Some(picked)),
+            Ok(None) => found_an_empty_object = true,
             Err(error) => last_error = error,
         }
     }
+    if found_an_empty_object {
+        return Ok(None);
+    }
     Err(last_error)
+}
+
+fn read_beatmap_behind(
+    memory: &impl ProcessMemory,
+    slot: u64,
+) -> Result<Option<PickedBeatmap>, Error> {
+    let object = read_pointer(memory, slot)?;
+    let Some(beatmap) = read_beatmap_fields(memory, object)? else {
+        return Ok(None);
+    };
+    Ok(Some(PickedBeatmap { object, beatmap }))
 }
 
 fn read_beatmap_fields(memory: &impl ProcessMemory, object: u64) -> Result<Option<Beatmap>, Error> {

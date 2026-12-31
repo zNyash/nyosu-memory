@@ -11,7 +11,7 @@
 
 use crate::error::Error;
 use crate::process::{ProcessMemory, read_f64, read_i32};
-use crate::stable::beatmap::from_first_beatmap_that_reads;
+use crate::stable::beatmap::pick_beatmap;
 use crate::stable::dotnet::{read_dotnet_string, read_pointer};
 use crate::stable::signatures::Slots;
 
@@ -50,9 +50,10 @@ pub(crate) fn read_offsets(memory: &impl ProcessMemory, slots: &Slots) -> Result
 
 /// The picked beatmap's own offset.
 pub(crate) fn read_local_offset(memory: &impl ProcessMemory, slots: &Slots) -> Result<i32, Error> {
-    from_first_beatmap_that_reads(memory, slots, |memory, object| {
-        Ok(read_i32(memory, object + LOCAL_OFFSET)?)
-    })
+    let Some(picked) = pick_beatmap(memory, slots)? else {
+        return Ok(0); // no map picked yet, so there's no local offset
+    };
+    Ok(read_i32(memory, picked.object + LOCAL_OFFSET)?)
 }
 
 /// The global offset: walks osu!'s settings until the key is "Offset".
@@ -91,6 +92,7 @@ fn read_offset_value(memory: &impl ProcessMemory, entry: u64) -> Result<f64, Err
 mod tests {
     use super::*;
     use crate::process::fake::FakeMemory;
+    use crate::stable::beatmap::read_beatmap;
     use crate::stable::dotnet::put_dotnet_string;
 
     const BEATMAP_SLOT: u64 = 0x1000;
@@ -119,10 +121,32 @@ mod tests {
         memory
     }
 
+    /// A beatmap object holding `offset`, with all zeros for its strings (no map in it).
+    fn put_object_without_a_map(memory: &mut FakeMemory, slot: u64, object: u64, offset: i32) {
+        memory.put_u32(slot, object as u32);
+        memory.put(object, &[0u8; 0x120]);
+        memory.put_u32(object + LOCAL_OFFSET, offset as u32);
+    }
+
+    /// A real beatmap object: the md5, folder and file strings, plus the local offset.
     fn put_local_offset(memory: &mut FakeMemory, offset: i32) {
-        memory.put_u32(BEATMAP_SLOT, BEATMAP_OBJECT as u32);
-        memory.put(BEATMAP_OBJECT, &[0u8; 0x120]);
-        memory.put_u32(BEATMAP_OBJECT + LOCAL_OFFSET, offset as u32);
+        put_object_without_a_map(memory, BEATMAP_SLOT, BEATMAP_OBJECT, offset);
+        for (field, string_at) in [(0x6C, 0x6000), (0x78, 0x6100), (0x90, 0x6200)] {
+            memory.put_u32(BEATMAP_OBJECT + field, string_at);
+            put_dotnet_string(memory, string_at as u64, "abc");
+        }
+    }
+
+    const JUNK_SLOT: u64 = 0x1200;
+    const JUNK_OBJECT: u64 = 0x7000;
+
+    /// A false match first, then the real beatmap.
+    fn junk_then_real_slots() -> Slots {
+        Slots {
+            beatmap: vec![JUNK_SLOT, BEATMAP_SLOT],
+            screen: None,
+            config: None,
+        }
     }
 
     fn slots() -> Slots {
@@ -200,5 +224,37 @@ mod tests {
                 global_ms: -12.5
             }
         );
+    }
+
+    #[test]
+    fn the_local_offset_comes_from_the_same_slot_as_the_beatmap() {
+        let mut memory = FakeMemory::new();
+        put_object_without_a_map(&mut memory, JUNK_SLOT, JUNK_OBJECT, 1234);
+        put_local_offset(&mut memory, 25);
+        let slots = junk_then_real_slots();
+
+        assert_eq!(read_local_offset(&memory, &slots).unwrap(), 25);
+        assert!(read_beatmap(&memory, &slots).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_local_offset_skips_an_object_whose_strings_do_not_read() {
+        let mut memory = FakeMemory::new();
+        put_object_without_a_map(&mut memory, JUNK_SLOT, JUNK_OBJECT, 1234);
+        memory.put_u32(JUNK_OBJECT + 0x6C, 0xDEAD); // an md5 pointer that leads nowhere
+        put_local_offset(&mut memory, 25);
+
+        assert_eq!(
+            read_local_offset(&memory, &junk_then_real_slots()).unwrap(),
+            25
+        );
+    }
+
+    #[test]
+    fn the_local_offset_is_zero_while_no_map_is_picked() {
+        let mut memory = FakeMemory::new();
+        put_object_without_a_map(&mut memory, BEATMAP_SLOT, BEATMAP_OBJECT, 0);
+
+        assert_eq!(read_local_offset(&memory, &slots()).unwrap(), 0);
     }
 }
