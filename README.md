@@ -11,7 +11,7 @@ My own osu! memory reader in Rust, written from scratch. It reads osu! stable on
 
 ## What it reads
 
-- **The screen you're on.** Every osu! screen has a name (`SongSelect`, `Playing`, `Results`...), and `is_song_select()` tells you if you can pick a map there.
+- **The screen you're on.** Every osu! screen has a name (`SongSelect`, `Playing`, `Results`...), and `is_song_select()` tells you if a map is being picked or shown there.
 - **The picked beatmap:** its md5, its folder and its .osu file. It's `None` while the map is changing, or before you picked any.
 - **The offsets:** local (ms, an `i32`) and global (ms, an `f64`, because that's how osu! stores it).
 
@@ -42,7 +42,7 @@ Want to see it on your own osu!? Open it and run `cargo run --release --example 
 
 ## It only reads
 
-It never writes to osu! and never attaches a debugger. It just reads `/proc/<pid>/mem`. So for osu! stable under Wine it needs no special permission: no sudo, no setcap, it works as your own user.
+It never writes to osu! and never attaches a debugger. It just reads `/proc/<pid>/mem`. So for osu! stable under Wine it needs no special permission: no sudo, no setcap, it works as your own user. That's because Wine lets any of your own processes read osu!'s memory, so this won't work the same on native programs.
 
 ## Numbers
 

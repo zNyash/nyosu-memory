@@ -36,7 +36,7 @@ const MAX_OFFSET_MS: f64 = 10_000.0;
 /// (and lazer has decimal offsets), so it's given back as is, not rounded.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Offsets {
-    /// The beatmap's own offset (local offset), saved for each map.
+    /// The beatmap's own offset (local offset), saved for each map. 0 while no map is picked.
     pub local_ms: i32,
     /// The universal offset from osu!'s options (global offset).
     pub global_ms: f64,
