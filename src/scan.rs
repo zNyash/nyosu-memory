@@ -4,6 +4,8 @@ use std::fmt;
 use std::io;
 use std::ops::Range;
 
+use memchr::memmem::Finder;
+
 use crate::process::ProcessMemory;
 
 /// How much memory is read at once while searching: 1 MiB (1,048,576 bytes).
@@ -53,15 +55,22 @@ impl Pattern {
         self.bytes.len()
     }
 
-    /// The first byte that isn't a `??`, and how far into the pattern it sits.
-    /// `"?? F8 01"` gives `Some((1, 0xF8))`.
-    fn first_fixed_byte(&self) -> Option<(usize, u8)> {
-        for (index, byte) in self.bytes.iter().enumerate() {
-            if let Some(byte) = byte {
-                return Some((index, *byte));
+    /// The longest stretch of bytes with no `??` in it, and how far into the pattern it starts.
+    /// `"8B ?? 8B D7 39 ?? E8"` gives `Some((2, [8B, D7, 39]))`. On a tie the first one wins.
+    fn longest_fixed_run(&self) -> Option<(usize, Vec<u8>)> {
+        let mut longest: Option<(usize, Vec<u8>)> = None;
+        let mut start = 0;
+        for run in self.bytes.split(|byte| byte.is_none()) {
+            let run_is_longer = match &longest {
+                Some((_, longest_run)) => run.len() > longest_run.len(),
+                None => !run.is_empty(),
+            };
+            if run_is_longer {
+                longest = Some((start, run.iter().flatten().copied().collect()));
             }
+            start += run.len() + 1; // skip past the run and the `??` after it
         }
-        None
+        longest
     }
 
     /// Whether the pattern matches `memory` starting at `position`.
@@ -98,6 +107,24 @@ fn parse_one_byte(word: &str) -> Result<Option<u8>, PatternError> {
     }
 }
 
+/// A pattern made ready to search for. Preparing the run takes a moment, so it's done once per
+/// search, not once per chunk.
+struct PreparedPattern<'a> {
+    pattern: &'a Pattern,
+    /// Where the pattern's longest fixed run starts, and a searcher for it.
+    /// `None` when the pattern is all `??`.
+    run: Option<(usize, Finder<'static>)>,
+}
+
+impl<'a> PreparedPattern<'a> {
+    fn new(pattern: &'a Pattern) -> Self {
+        let run = pattern
+            .longest_fixed_run()
+            .map(|(run_at, bytes)| (run_at, Finder::new(&bytes).into_owned()));
+        Self { pattern, run }
+    }
+}
+
 /// Searches every readable region below `below_address` for all `patterns` in one pass.
 ///
 /// Returns one list per pattern, in the same order, each in address order and at most
@@ -123,6 +150,10 @@ fn find_patterns_in_chunks(
     // One buffer for every region. It has `longest pattern - 1` extra bytes, see `search_region`.
     let overlap = longest_pattern(patterns).saturating_sub(1);
     let mut buffer = vec![0u8; chunk_size + overlap];
+    let prepared: Vec<PreparedPattern> = patterns
+        .iter()
+        .map(|pattern| PreparedPattern::new(pattern))
+        .collect();
     for region in memory.regions()? {
         if !region.readable || region.start >= below_address {
             continue;
@@ -131,7 +162,7 @@ fn find_patterns_in_chunks(
         search_region(
             memory,
             region.start..end,
-            patterns,
+            &prepared,
             max_matches,
             chunk_size,
             &mut buffer,
@@ -153,7 +184,7 @@ fn find_patterns_in_chunks(
 fn search_region(
     memory: &impl ProcessMemory,
     addresses: Range<u64>,
-    patterns: &[&Pattern],
+    patterns: &[PreparedPattern],
     max_matches: usize,
     chunk_size: usize,
     buffer: &mut [u8],
@@ -167,9 +198,9 @@ fn search_region(
         // An unreadable chunk is skipped on its own, the rest of the region still gets searched.
         if memory.read(chunk_start, chunk).is_ok() {
             let match_start_count = chunk.len().min(chunk_size);
-            for (pattern, found) in patterns.iter().zip(matches.iter_mut()) {
+            for (prepared, found) in patterns.iter().zip(matches.iter_mut()) {
                 find_in_chunk(
-                    pattern,
+                    prepared,
                     chunk,
                     match_start_count,
                     chunk_start,
@@ -185,17 +216,18 @@ fn search_region(
 /// Records every match of `pattern` that starts in `chunk[..match_start_count]`.
 ///
 /// Instead of trying the whole pattern at every byte, it jumps straight to the next spot holding
-/// the pattern's first fixed byte and only checks the whole pattern there. Every other spot would
-/// fail on that byte anyway, so the matches are exactly the same, just found way faster.
+/// the pattern's longest fixed run and only checks the whole pattern there. Every other spot would
+/// fail on that run anyway, so the matches are exactly the same, just found way faster.
 fn find_in_chunk(
-    pattern: &Pattern,
+    prepared: &PreparedPattern,
     chunk: &[u8],
     match_start_count: usize,
     chunk_start: u64,
     max_matches: usize,
     found: &mut Vec<u64>,
 ) {
-    let Some((fixed_byte_index, byte)) = pattern.first_fixed_byte() else {
+    let pattern = prepared.pattern;
+    let Some((run_at, finder)) = &prepared.run else {
         // only `??`s: nothing to jump to
         find_by_checking_every_byte(
             pattern,
@@ -207,17 +239,18 @@ fn find_in_chunk(
         );
         return;
     };
-    let search_end = (match_start_count + fixed_byte_index).min(chunk.len());
+    // The run of the last match that counts ends here.
+    let search_end = (match_start_count + run_at + finder.needle().len() - 1).min(chunk.len());
     let mut position = 0;
     while position < match_start_count && found.len() < max_matches {
-        let Some(rest) = chunk.get(position + fixed_byte_index..search_end) else {
+        let Some(rest) = chunk.get(position + run_at..search_end) else {
             return;
         };
-        let Some(distance) = memchr::memchr(byte, rest) else {
-            return; // the byte isn't anywhere in the rest of this chunk
+        let Some(distance) = finder.find(rest) else {
+            return; // the run isn't anywhere in the rest of this chunk
         };
-        // `rest` starts at `position + fixed_byte_index`, so moving `position` by `distance`
-        // puts the pattern's fixed byte right on the byte we found.
+        // `rest` starts at `position + run_at`, so moving `position` by `distance`
+        // puts the pattern's run right on the one we found.
         position += distance;
         if pattern.matches_at(chunk, position) {
             found.push(chunk_start + position as u64);
@@ -341,15 +374,24 @@ mod tests {
     }
 
     #[test]
-    fn first_fixed_byte_skips_wildcards() {
-        let pattern = Pattern::parse("?? ?? F8 01").unwrap();
-        assert_eq!(pattern.first_fixed_byte(), Some((2, 0xF8)));
+    fn longest_fixed_run_gives_where_it_starts_and_its_bytes() {
+        let pattern = Pattern::parse("8B ?? 8B D7 39 ?? E8").unwrap();
+        assert_eq!(
+            pattern.longest_fixed_run(),
+            Some((2, vec![0x8B, 0xD7, 0x39]))
+        );
     }
 
     #[test]
-    fn an_all_wildcard_pattern_has_no_fixed_byte() {
+    fn longest_fixed_run_takes_the_first_one_on_a_tie() {
+        let pattern = Pattern::parse("?? F8 01 ?? 74 04").unwrap();
+        assert_eq!(pattern.longest_fixed_run(), Some((1, vec![0xF8, 0x01])));
+    }
+
+    #[test]
+    fn an_all_wildcard_pattern_has_no_fixed_run() {
         let pattern = Pattern::parse("?? ??").unwrap();
-        assert_eq!(pattern.first_fixed_byte(), None);
+        assert_eq!(pattern.longest_fixed_run(), None);
     }
 
     #[test]
