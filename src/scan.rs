@@ -57,6 +57,15 @@ impl Pattern {
         self.bytes.is_empty()
     }
 
+    /// The first byte that isn't a `??`, and how far into the pattern it sits.
+    /// `"?? F8 01"` gives `Some((1, 0xF8))`.
+    fn first_fixed_byte(&self) -> Option<(usize, u8)> {
+        self.bytes
+            .iter()
+            .enumerate()
+            .find_map(|(index, byte)| byte.map(|byte| (index, byte)))
+    }
+
     /// Whether the pattern matches `memory` starting at `position`.
     fn matches_at(&self, memory: &[u8], position: usize) -> bool {
         // This is here because I'm dumb and I'll forget this Rust thing eventually lol.
@@ -151,14 +160,52 @@ fn search_region(
             return; // unreadable: skip the rest of this region
         }
         let positions = chunk.len().min(chunk_size);
-        for position in 0..positions {
-            for (index, pattern) in patterns.iter().enumerate() {
-                if matches[index].len() < max_matches && pattern.matches_at(chunk, position) {
-                    matches[index].push(chunk_start + position as u64);
-                }
-            }
+        for (pattern, found) in patterns.iter().zip(matches.iter_mut()) {
+            find_in_chunk(pattern, chunk, positions, chunk_start, max_matches, found);
         }
         chunk_start += chunk_size as u64;
+    }
+}
+
+/// Records every match of `pattern` that starts in `chunk[..positions]`.
+///
+/// Instead of trying the whole pattern at every byte, it jumps straight to the next spot holding
+/// the pattern's first fixed byte and only checks the whole pattern there. Every other spot would
+/// fail on that byte anyway, so the matches are exactly the same, just found way faster.
+fn find_in_chunk(
+    pattern: &Pattern,
+    chunk: &[u8],
+    positions: usize,
+    chunk_start: u64,
+    max_matches: usize,
+    found: &mut Vec<u64>,
+) {
+    let Some((offset, byte)) = pattern.first_fixed_byte() else {
+        // only `??`s: nothing to jump to, so check every spot the old way
+        for position in 0..positions {
+            if found.len() >= max_matches {
+                return;
+            }
+            if pattern.matches_at(chunk, position) {
+                found.push(chunk_start + position as u64);
+            }
+        }
+        return;
+    };
+    let search_end = (positions + offset).min(chunk.len());
+    let mut position = 0;
+    while position < positions && found.len() < max_matches {
+        let Some(rest) = chunk.get(position + offset..search_end) else {
+            return;
+        };
+        let Some(distance) = rest.iter().position(|&candidate| candidate == byte) else {
+            return; // the byte isn't anywhere in the rest of this chunk
+        };
+        position += distance;
+        if pattern.matches_at(chunk, position) {
+            found.push(chunk_start + position as u64);
+        }
+        position += 1; // matches can overlap, so keep going from the very next byte
     }
 }
 
@@ -247,5 +294,82 @@ mod tests {
         let matches = find_patterns(&memory, &[&first, &second], 10, BELOW_4_GB).unwrap();
 
         assert_eq!(matches, vec![vec![0x1003], vec![0x1000]]);
+    }
+
+    #[test]
+    fn first_fixed_byte_skips_wildcards() {
+        let pattern = Pattern::parse("?? ?? F8 01").unwrap();
+        assert_eq!(pattern.first_fixed_byte(), Some((2, 0xF8)));
+    }
+
+    #[test]
+    fn an_all_wildcard_pattern_has_no_fixed_byte() {
+        let pattern = Pattern::parse("?? ??").unwrap();
+        assert_eq!(pattern.first_fixed_byte(), None);
+    }
+
+    #[test]
+    fn finds_a_pattern_that_starts_with_a_wildcard_across_a_chunk_boundary() {
+        let mut memory = FakeMemory::new();
+        let mut bytes = [0u8; 16];
+        bytes[6..10].copy_from_slice(&[0xAA, 0xF8, 0x01, 0x74]);
+        memory.put(0x1000, &bytes);
+        let pattern = Pattern::parse("?? F8 01 74").unwrap();
+
+        let matches = find_patterns_in_chunks(&memory, &[&pattern], 10, BELOW_4_GB, 8).unwrap();
+
+        assert_eq!(matches, vec![vec![0x1006]]);
+    }
+
+    #[test]
+    fn finds_matches_that_overlap() {
+        let mut memory = FakeMemory::new();
+        memory.put(0x1000, &[0xF8, 0xF8, 0xF8]);
+        let pattern = Pattern::parse("F8 F8").unwrap();
+
+        let matches = find_patterns(&memory, &[&pattern], 10, BELOW_4_GB).unwrap();
+
+        assert_eq!(matches, vec![vec![0x1000, 0x1001]]);
+    }
+
+    #[test]
+    fn finds_the_same_matches_as_checking_every_byte() {
+        let bytes = noisy_bytes(5_000);
+        let mut memory = FakeMemory::new();
+        memory.put(0x1000, &bytes);
+        let patterns = [
+            Pattern::parse("F8 ?? 74").unwrap(),
+            Pattern::parse("?? 01").unwrap(),
+            Pattern::parse("48 83 ?? 04").unwrap(),
+        ];
+        let pattern_refs: Vec<&Pattern> = patterns.iter().collect();
+
+        let matches = find_patterns_in_chunks(&memory, &pattern_refs, 1_000, BELOW_4_GB, 64).unwrap();
+
+        let expected: Vec<Vec<u64>> = patterns
+            .iter()
+            .map(|pattern| every_byte_matches(&bytes, pattern, 0x1000))
+            .collect();
+        assert_eq!(matches, expected);
+    }
+
+    /// Bytes that look random but are the same every run, with few values so patterns show up often.
+    fn noisy_bytes(count: usize) -> Vec<u8> {
+        let mut state: u32 = 1;
+        let values = [0xF8, 0x74, 0x01, 0x48, 0x83, 0x04, 0x00];
+        (0..count)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                values[(state >> 16) as usize % values.len()]
+            })
+            .collect()
+    }
+
+    /// The slow, obvious way: try the pattern at every single byte.
+    fn every_byte_matches(bytes: &[u8], pattern: &Pattern, base: u64) -> Vec<u64> {
+        (0..bytes.len())
+            .filter(|&position| pattern.matches_at(bytes, position))
+            .map(|position| base + position as u64)
+            .collect()
     }
 }
