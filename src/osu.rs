@@ -127,7 +127,7 @@ fn attach_to_pid(pid: Option<u32>) -> Result<Option<Osu>, Error> {
 }
 
 impl<M: ProcessMemory> Osu<M> {
-    /// Searches the memory for the signatures (about 1.2 seconds on the real game) and keeps the slots.
+    /// Searches the memory for the signatures (about 60 ms on the real game) and keeps the slots.
     pub fn attach(memory: M) -> Result<Self, Error> {
         if !memory.is_alive() {
             return Err(Error::NotRunning);
