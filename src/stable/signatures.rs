@@ -76,11 +76,11 @@ pub(crate) fn find_slots(memory: &impl ProcessMemory) -> io::Result<Slots> {
     let searches = [
         Search {
             pattern: &beatmap,
-            is_the_one: &|code| is_beatmap_code(memory, code),
+            is_the_one: &|match_address| is_beatmap_code(memory, match_address),
         },
         Search {
             pattern: &screen,
-            is_the_one: &|code| screen_slot_behind(memory, code).is_some(),
+            is_the_one: &|match_address| screen_slot_behind(memory, match_address).is_some(),
         },
         Search {
             pattern: &config,
@@ -104,8 +104,8 @@ fn known_pattern(text: &str) -> Pattern {
 /// osu! loads, and that's fine.
 fn beatmap_slots(memory: &impl ProcessMemory, matches: &[u64]) -> Vec<u64> {
     let mut slots = Vec::new();
-    for &code in matches {
-        let Some(slot) = slot_written_before(memory, code, BEATMAP_SLOT_BEFORE) else {
+    for &match_address in matches {
+        let Some(slot) = slot_written_before(memory, match_address, BEATMAP_SLOT_BEFORE) else {
             continue;
         };
         if read_u32(memory, slot).is_ok() {
@@ -116,8 +116,8 @@ fn beatmap_slots(memory: &impl ProcessMemory, matches: &[u64]) -> Vec<u64> {
 }
 
 /// Whether this code leads to a whole beatmap right now. Never true while no map is picked.
-fn is_beatmap_code(memory: &impl ProcessMemory, code: u64) -> bool {
-    let Some(slot) = slot_written_before(memory, code, BEATMAP_SLOT_BEFORE) else {
+fn is_beatmap_code(memory: &impl ProcessMemory, match_address: u64) -> bool {
+    let Some(slot) = slot_written_before(memory, match_address, BEATMAP_SLOT_BEFORE) else {
         return false;
     };
     leads_to_a_beatmap(memory, slot)
@@ -127,12 +127,12 @@ fn is_beatmap_code(memory: &impl ProcessMemory, code: u64) -> bool {
 fn screen_slot(memory: &impl ProcessMemory, matches: &[u64]) -> Option<u64> {
     matches
         .iter()
-        .find_map(|&code| screen_slot_behind(memory, code))
+        .find_map(|&match_address| screen_slot_behind(memory, match_address))
 }
 
 /// The slot this code leads to, only if it holds a real screen number.
-fn screen_slot_behind(memory: &impl ProcessMemory, code: u64) -> Option<u64> {
-    let slot = slot_written_before(memory, code, SCREEN_SLOT_BEFORE)?;
+fn screen_slot_behind(memory: &impl ProcessMemory, match_address: u64) -> Option<u64> {
+    let slot = slot_written_before(memory, match_address, SCREEN_SLOT_BEFORE)?;
     let number = read_u32(memory, slot).ok()?;
     if number > MAX_SCREEN_NUMBER {
         return None;
@@ -147,9 +147,13 @@ fn config_slot(memory: &impl ProcessMemory, matches: &[u64]) -> Option<u64> {
     Some(slot as u64)
 }
 
-/// Reads the 4-byte address written `distance` bytes before the code.
-fn slot_written_before(memory: &impl ProcessMemory, code: u64, distance: u64) -> Option<u64> {
-    let address = code.checked_sub(distance)?; // a match right at the start of memory has nothing before it
+/// Reads the 4-byte address written `distance` bytes before the match.
+fn slot_written_before(
+    memory: &impl ProcessMemory,
+    match_address: u64,
+    distance: u64,
+) -> Option<u64> {
+    let address = match_address.checked_sub(distance)?; // a match right at the start of memory has nothing before it
     let slot = read_u32(memory, address).ok()?;
     Some(slot as u64)
 }
