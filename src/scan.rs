@@ -107,54 +107,97 @@ fn parse_one_byte(word: &str) -> Result<Option<u8>, PatternError> {
     }
 }
 
-/// A pattern made ready to search for. Preparing the run takes a moment, so it's done once per
-/// search, not once per chunk.
-struct PreparedPattern<'a> {
-    pattern: &'a Pattern,
-    /// Where the pattern's longest fixed run starts, and a searcher for it.
-    /// `None` when the pattern is all `??`.
-    run: Option<(usize, Finder<'static>)>,
+/// One signature to look for, and how to tell that a match is the right one.
+pub struct Search<'a> {
+    pub pattern: &'a Pattern,
+    /// Gets a match's address. `true` stops looking for this pattern.
+    pub is_the_one: &'a dyn Fn(u64) -> bool,
 }
 
-impl<'a> PreparedPattern<'a> {
-    fn new(pattern: &'a Pattern) -> Self {
-        let run = pattern
+/// One search while it's running: what it has found, and whether it needs to go on.
+struct Hunt<'a> {
+    pattern: &'a Pattern,
+    /// Where the pattern's longest fixed run starts, and a searcher for it. `None` when the
+    /// pattern is all `??`. Preparing it takes a moment, so it's done once, not once per chunk.
+    run: Option<(usize, Finder<'static>)>,
+    is_the_one: &'a dyn Fn(u64) -> bool,
+    found: Vec<u64>,
+    max_matches: usize,
+    found_the_one: bool,
+}
+
+impl<'a> Hunt<'a> {
+    fn new(search: &Search<'a>, max_matches: usize) -> Self {
+        let run = search
+            .pattern
             .longest_fixed_run()
             .map(|(run_at, bytes)| (run_at, Finder::new(&bytes).into_owned()));
-        Self { pattern, run }
+        Self {
+            pattern: search.pattern,
+            run,
+            is_the_one: search.is_the_one,
+            found: Vec::new(),
+            max_matches,
+            found_the_one: false,
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.found_the_one || self.found.len() >= self.max_matches
+    }
+
+    /// The first spot at or after `from` where the pattern could start: where its fixed run shows
+    /// up. A pattern that is all `??` has no run, so every spot is one.
+    fn next_candidate(&self, chunk: &[u8], from: usize, match_start_count: usize) -> Option<usize> {
+        let Some((run_at, finder)) = &self.run else {
+            return Some(from);
+        };
+        // The run of the last match that counts ends here.
+        let search_end = (match_start_count + run_at + finder.needle().len() - 1).min(chunk.len());
+        let rest = chunk.get(from + run_at..search_end)?;
+        // `rest` starts at `from + run_at`, so moving `from` by the distance puts the pattern's
+        // run right on the one we found.
+        Some(from + finder.find(rest)?)
+    }
+
+    fn record(&mut self, address: u64) {
+        self.found.push(address);
+        self.found_the_one = (self.is_the_one)(address);
     }
 }
 
-/// Searches every readable region below `below_address` for all `patterns` in one pass.
+/// Searches every readable region below `below_address` for all `searches` in one pass.
 ///
-/// Returns one list per pattern, in the same order, each in address order and at most
-/// `max_matches` long. A region that can't be read is skipped.
+/// Returns one list per search, in the same order, each in address order. A list ends at the match
+/// that is the one, or at `max_matches`. A region that can't be read is skipped.
 pub fn find_patterns(
     memory: &impl ProcessMemory,
-    patterns: &[&Pattern],
+    searches: &[Search],
     max_matches: usize,
     below_address: u64,
 ) -> io::Result<Vec<Vec<u64>>> {
-    find_patterns_in_chunks(memory, patterns, max_matches, below_address, CHUNK_SIZE)
+    find_patterns_in_chunks(memory, searches, max_matches, below_address, CHUNK_SIZE)
 }
 
 /// `find_patterns` with the chunk size chosen by the caller, so tests can use tiny chunks.
 fn find_patterns_in_chunks(
     memory: &impl ProcessMemory,
-    patterns: &[&Pattern],
+    searches: &[Search],
     max_matches: usize,
     below_address: u64,
     chunk_size: usize,
 ) -> io::Result<Vec<Vec<u64>>> {
-    let mut matches = vec![Vec::new(); patterns.len()];
-    // One buffer for every region. It has `longest pattern - 1` extra bytes, see `search_region`.
-    let overlap = longest_pattern(patterns).saturating_sub(1);
-    let mut buffer = vec![0u8; chunk_size + overlap];
-    let prepared: Vec<PreparedPattern> = patterns
+    let mut hunts: Vec<Hunt> = searches
         .iter()
-        .map(|pattern| PreparedPattern::new(pattern))
+        .map(|search| Hunt::new(search, max_matches))
         .collect();
+    // One buffer for every region. It has `longest pattern - 1` extra bytes, see `search_region`.
+    let overlap = longest_pattern(searches).saturating_sub(1);
+    let mut buffer = vec![0u8; chunk_size + overlap];
     for region in memory.regions()? {
+        if every_hunt_is_done(&hunts) {
+            break;
+        }
         if !region.readable || region.start >= below_address {
             continue;
         }
@@ -162,132 +205,72 @@ fn find_patterns_in_chunks(
         search_region(
             memory,
             region.start..end,
-            &prepared,
-            max_matches,
+            &mut hunts,
             chunk_size,
             &mut buffer,
-            &mut matches,
         );
-        if every_list_is_full(&matches, max_matches) {
-            break;
-        }
     }
-    Ok(matches)
+    Ok(hunts.into_iter().map(|hunt| hunt.found).collect())
 }
 
 /// Reads the `addresses` one chunk at a time and records every match.
 ///
-/// Each read fills the `buffer`: `chunk_size` bytes plus `longest pattern - 1` extra bytes, so a match that
-/// starts near the end of one chunk is still read whole. Only matches that *start* inside the
-/// chunk's own `chunk_size` bytes count; the rest are found by the next chunk, so nothing is
-/// found twice.
+/// Each read fills the `buffer`: `chunk_size` bytes plus `longest pattern - 1` extra bytes, so a
+/// match that starts near the end of one chunk is still read whole. Only matches that *start*
+/// inside the chunk's own `chunk_size` bytes count; the rest are found by the next chunk, so
+/// nothing is found twice.
 fn search_region(
     memory: &impl ProcessMemory,
     addresses: Range<u64>,
-    patterns: &[PreparedPattern],
-    max_matches: usize,
+    hunts: &mut [Hunt],
     chunk_size: usize,
     buffer: &mut [u8],
-    matches: &mut [Vec<u64>],
 ) {
     let mut chunk_start = addresses.start;
-    while chunk_start < addresses.end {
+    while chunk_start < addresses.end && !every_hunt_is_done(hunts) {
         let bytes_left = (addresses.end - chunk_start) as usize;
         let chunk_length = bytes_left.min(buffer.len());
         let chunk = &mut buffer[..chunk_length];
         // An unreadable chunk is skipped on its own, the rest of the region still gets searched.
         if memory.read(chunk_start, chunk).is_ok() {
             let match_start_count = chunk.len().min(chunk_size);
-            for (prepared, found) in patterns.iter().zip(matches.iter_mut()) {
-                find_in_chunk(
-                    prepared,
-                    chunk,
-                    match_start_count,
-                    chunk_start,
-                    max_matches,
-                    found,
-                );
+            for hunt in hunts.iter_mut() {
+                find_in_chunk(hunt, chunk, match_start_count, chunk_start);
             }
         }
         chunk_start += chunk_size as u64;
     }
 }
 
-/// Records every match of `pattern` that starts in `chunk[..match_start_count]`.
+/// Records every match of the hunt's pattern that starts in `chunk[..match_start_count]`,
+/// until the hunt is done.
 ///
 /// Instead of trying the whole pattern at every byte, it jumps straight to the next spot holding
 /// the pattern's longest fixed run and only checks the whole pattern there. Every other spot would
 /// fail on that run anyway, so the matches are exactly the same, just found way faster.
-fn find_in_chunk(
-    prepared: &PreparedPattern,
-    chunk: &[u8],
-    match_start_count: usize,
-    chunk_start: u64,
-    max_matches: usize,
-    found: &mut Vec<u64>,
-) {
-    let pattern = prepared.pattern;
-    let Some((run_at, finder)) = &prepared.run else {
-        // only `??`s: nothing to jump to
-        find_by_checking_every_byte(
-            pattern,
-            chunk,
-            match_start_count,
-            chunk_start,
-            max_matches,
-            found,
-        );
-        return;
-    };
-    // The run of the last match that counts ends here.
-    let search_end = (match_start_count + run_at + finder.needle().len() - 1).min(chunk.len());
+fn find_in_chunk(hunt: &mut Hunt, chunk: &[u8], match_start_count: usize, chunk_start: u64) {
     let mut position = 0;
-    while position < match_start_count && found.len() < max_matches {
-        let Some(rest) = chunk.get(position + run_at..search_end) else {
-            return;
-        };
-        let Some(distance) = finder.find(rest) else {
+    while position < match_start_count && !hunt.is_done() {
+        let Some(candidate) = hunt.next_candidate(chunk, position, match_start_count) else {
             return; // the run isn't anywhere in the rest of this chunk
         };
-        // `rest` starts at `position + run_at`, so moving `position` by `distance`
-        // puts the pattern's run right on the one we found.
-        position += distance;
-        if pattern.matches_at(chunk, position) {
-            found.push(chunk_start + position as u64);
+        if hunt.pattern.matches_at(chunk, candidate) {
+            hunt.record(chunk_start + candidate as u64);
         }
-        position += 1; // matches can overlap, so keep going from the very next byte
+        position = candidate + 1; // matches can overlap, so keep going from the very next byte
     }
 }
 
-/// The slow way, for a pattern that is all `??`.
-fn find_by_checking_every_byte(
-    pattern: &Pattern,
-    chunk: &[u8],
-    match_start_count: usize,
-    chunk_start: u64,
-    max_matches: usize,
-    found: &mut Vec<u64>,
-) {
-    for position in 0..match_start_count {
-        if found.len() >= max_matches {
-            return;
-        }
-        if pattern.matches_at(chunk, position) {
-            found.push(chunk_start + position as u64);
-        }
-    }
-}
-
-fn longest_pattern(patterns: &[&Pattern]) -> usize {
-    patterns
+fn longest_pattern(searches: &[Search]) -> usize {
+    searches
         .iter()
-        .map(|pattern| pattern.len())
+        .map(|search| search.pattern.len())
         .max()
         .unwrap_or(0)
 }
 
-fn every_list_is_full(matches: &[Vec<u64>], max_matches: usize) -> bool {
-    matches.iter().all(|list| list.len() >= max_matches)
+fn every_hunt_is_done(hunts: &[Hunt]) -> bool {
+    hunts.iter().all(Hunt::is_done)
 }
 
 #[cfg(test)]
@@ -295,8 +278,90 @@ mod tests {
     use super::*;
     use crate::process::Region;
     use crate::process::fake::FakeMemory;
+    use std::cell::Cell;
 
     const BELOW_4_GB: u64 = 1 << 32;
+
+    /// Searches where no match is ever "the one", so every match is wanted.
+    fn keep_all<'a>(patterns: &[&'a Pattern]) -> Vec<Search<'a>> {
+        patterns
+            .iter()
+            .map(|&pattern| Search {
+                pattern,
+                is_the_one: &|_| false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stops_a_pattern_at_the_one() {
+        let mut memory = FakeMemory::new();
+        memory.put(0x1000, &[0xF8, 0x01, 0xF8, 0x01, 0xF8, 0x01]);
+        let pattern = Pattern::parse("F8 01").unwrap();
+        let search = Search {
+            pattern: &pattern,
+            is_the_one: &|address| address == 0x1002,
+        };
+
+        let matches = find_patterns(&memory, &[search], 10, BELOW_4_GB).unwrap();
+
+        assert_eq!(matches, vec![vec![0x1000, 0x1002]]);
+    }
+
+    #[test]
+    fn keeps_searching_past_a_match_that_is_not_the_one() {
+        let mut memory = FakeMemory::new();
+        memory.put(0x1000, &[0xF8, 0x01]);
+        memory.put(0x2000, &[0xF8, 0x01]);
+        let pattern = Pattern::parse("F8 01").unwrap();
+        let search = Search {
+            pattern: &pattern,
+            is_the_one: &|address| address == 0x2000,
+        };
+
+        let matches = find_patterns(&memory, &[search], 10, BELOW_4_GB).unwrap();
+
+        assert_eq!(matches, vec![vec![0x1000, 0x2000]]);
+    }
+
+    /// Counts how many times memory is read.
+    struct CountingReads {
+        memory: FakeMemory,
+        reads: Cell<u32>,
+    }
+
+    impl ProcessMemory for CountingReads {
+        fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.reads.set(self.reads.get() + 1);
+            self.memory.read(address, buffer)
+        }
+        fn regions(&self) -> io::Result<Vec<Region>> {
+            self.memory.regions()
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn stops_reading_once_every_pattern_is_done() {
+        let mut memory = FakeMemory::new();
+        memory.put(0x1000, &[0xF8, 0x01]);
+        memory.put(0x2000, &[0xF8, 0x01]);
+        let memory = CountingReads {
+            memory,
+            reads: Cell::new(0),
+        };
+        let pattern = Pattern::parse("F8 01").unwrap();
+        let search = Search {
+            pattern: &pattern,
+            is_the_one: &|_| true,
+        };
+
+        find_patterns(&memory, &[search], 10, BELOW_4_GB).unwrap();
+
+        assert_eq!(memory.reads.get(), 1);
+    }
 
     #[test]
     fn parse_reads_bytes_and_wildcards() {
@@ -317,7 +382,7 @@ mod tests {
         memory.put(0x1000, &[0x00, 0xF8, 0xAA, 0x74]);
         let pattern = Pattern::parse("F8 ?? 74").unwrap();
 
-        let matches = find_patterns(&memory, &[&pattern], 10, BELOW_4_GB).unwrap();
+        let matches = find_patterns(&memory, &keep_all(&[&pattern]), 10, BELOW_4_GB).unwrap();
 
         assert_eq!(matches, vec![vec![0x1001]]);
     }
@@ -331,7 +396,8 @@ mod tests {
         memory.put(0x1000, &bytes);
         let pattern = Pattern::parse("F8 01 74 04").unwrap();
 
-        let matches = find_patterns_in_chunks(&memory, &[&pattern], 10, BELOW_4_GB, 8).unwrap();
+        let matches =
+            find_patterns_in_chunks(&memory, &keep_all(&[&pattern]), 10, BELOW_4_GB, 8).unwrap();
 
         assert_eq!(matches, vec![vec![0x1006]]);
     }
@@ -345,7 +411,7 @@ mod tests {
         );
         let pattern = Pattern::parse("F8 01").unwrap();
 
-        let matches = find_patterns(&memory, &[&pattern], 2, BELOW_4_GB).unwrap();
+        let matches = find_patterns(&memory, &keep_all(&[&pattern]), 2, BELOW_4_GB).unwrap();
 
         assert_eq!(matches, vec![vec![0x1000, 0x1002]]);
     }
@@ -356,7 +422,7 @@ mod tests {
         memory.put(0x1_0000_0000, &[0xF8, 0x01, 0x74]);
         let pattern = Pattern::parse("F8 01 74").unwrap();
 
-        let matches = find_patterns(&memory, &[&pattern], 10, BELOW_4_GB).unwrap();
+        let matches = find_patterns(&memory, &keep_all(&[&pattern]), 10, BELOW_4_GB).unwrap();
 
         assert_eq!(matches, vec![Vec::<u64>::new()]);
     }
@@ -368,7 +434,8 @@ mod tests {
         let first = Pattern::parse("CC DD").unwrap();
         let second = Pattern::parse("AA BB").unwrap();
 
-        let matches = find_patterns(&memory, &[&first, &second], 10, BELOW_4_GB).unwrap();
+        let matches =
+            find_patterns(&memory, &keep_all(&[&first, &second]), 10, BELOW_4_GB).unwrap();
 
         assert_eq!(matches, vec![vec![0x1003], vec![0x1000]]);
     }
@@ -402,7 +469,8 @@ mod tests {
         memory.put(0x1000, &bytes);
         let pattern = Pattern::parse("?? F8 01 74").unwrap();
 
-        let matches = find_patterns_in_chunks(&memory, &[&pattern], 10, BELOW_4_GB, 8).unwrap();
+        let matches =
+            find_patterns_in_chunks(&memory, &keep_all(&[&pattern]), 10, BELOW_4_GB, 8).unwrap();
 
         assert_eq!(matches, vec![vec![0x1006]]);
     }
@@ -413,7 +481,7 @@ mod tests {
         memory.put(0x1000, &[0xF8, 0xF8, 0xF8]);
         let pattern = Pattern::parse("F8 F8").unwrap();
 
-        let matches = find_patterns(&memory, &[&pattern], 10, BELOW_4_GB).unwrap();
+        let matches = find_patterns(&memory, &keep_all(&[&pattern]), 10, BELOW_4_GB).unwrap();
 
         assert_eq!(matches, vec![vec![0x1000, 0x1001]]);
     }
@@ -431,7 +499,8 @@ mod tests {
         let pattern_refs: Vec<&Pattern> = patterns.iter().collect();
 
         let matches =
-            find_patterns_in_chunks(&memory, &pattern_refs, 1_000, BELOW_4_GB, 64).unwrap();
+            find_patterns_in_chunks(&memory, &keep_all(&pattern_refs), 1_000, BELOW_4_GB, 64)
+                .unwrap();
 
         let expected: Vec<Vec<u64>> = patterns
             .iter()
@@ -474,7 +543,8 @@ mod tests {
         };
         let pattern = Pattern::parse("F8 01 74 04").unwrap();
 
-        let matches = find_patterns_in_chunks(&memory, &[&pattern], 10, BELOW_4_GB, 8).unwrap();
+        let matches =
+            find_patterns_in_chunks(&memory, &keep_all(&[&pattern]), 10, BELOW_4_GB, 8).unwrap();
 
         assert_eq!(matches, vec![vec![0x1012]]);
     }

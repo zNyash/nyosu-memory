@@ -7,7 +7,8 @@
 use std::io;
 
 use crate::process::{ProcessMemory, read_u32};
-use crate::scan::{Pattern, find_patterns};
+use crate::scan::{Pattern, Search, find_patterns};
+use crate::stable::beatmap::leads_to_a_beatmap;
 
 /// All from tosu (`packages/tosu/src/memory/stable.ts`).
 const BEATMAP_CODE: &str = "F8 01 74 04 83 65";
@@ -71,12 +72,22 @@ pub(crate) fn find_slots(memory: &impl ProcessMemory) -> io::Result<Slots> {
     let beatmap = known_pattern(BEATMAP_CODE);
     let screen = known_pattern(SCREEN_CODE);
     let config = known_pattern(CONFIG_CODE);
-    let matches = find_patterns(
-        memory,
-        &[&beatmap, &screen, &config],
-        MAX_MATCHES,
-        BELOW_4_GB,
-    )?;
+    // Each search stops at the first match that proves itself, so we don't read all of osu!.
+    let searches = [
+        Search {
+            pattern: &beatmap,
+            is_the_one: &|code| is_beatmap_code(memory, code),
+        },
+        Search {
+            pattern: &screen,
+            is_the_one: &|code| screen_slot_behind(memory, code).is_some(),
+        },
+        Search {
+            pattern: &config,
+            is_the_one: &|_| true, // only the first match is ever used, see `config_slot`
+        },
+    ];
+    let matches = find_patterns(memory, &searches, MAX_MATCHES, BELOW_4_GB)?;
     Ok(Slots {
         beatmap: beatmap_slots(memory, &matches[0]),
         screen: screen_slot(memory, &matches[1]),
@@ -104,19 +115,29 @@ fn beatmap_slots(memory: &impl ProcessMemory, matches: &[u64]) -> Vec<u64> {
     slots
 }
 
+/// Whether this code leads to a whole beatmap right now. Never true while no map is picked.
+fn is_beatmap_code(memory: &impl ProcessMemory, code: u64) -> bool {
+    let Some(slot) = slot_written_before(memory, code, BEATMAP_SLOT_BEFORE) else {
+        return false;
+    };
+    leads_to_a_beatmap(memory, slot)
+}
+
 /// slot = [screen code - 0x4], screen number = [slot]. The first slot holding a real screen number wins.
 fn screen_slot(memory: &impl ProcessMemory, matches: &[u64]) -> Option<u64> {
-    for &code in matches {
-        let Some(slot) = slot_written_before(memory, code, SCREEN_SLOT_BEFORE) else {
-            continue;
-        };
-        if let Ok(number) = read_u32(memory, slot)
-            && number <= MAX_SCREEN_NUMBER
-        {
-            return Some(slot);
-        }
+    matches
+        .iter()
+        .find_map(|&code| screen_slot_behind(memory, code))
+}
+
+/// The slot this code leads to, only if it holds a real screen number.
+fn screen_slot_behind(memory: &impl ProcessMemory, code: u64) -> Option<u64> {
+    let slot = slot_written_before(memory, code, SCREEN_SLOT_BEFORE)?;
+    let number = read_u32(memory, slot).ok()?;
+    if number > MAX_SCREEN_NUMBER {
+        return None;
     }
-    None
+    Some(slot)
 }
 
 /// slot = [config code + 0x6].
@@ -137,6 +158,7 @@ fn slot_written_before(memory: &impl ProcessMemory, code: u64, distance: u64) ->
 mod tests {
     use super::*;
     use crate::process::fake::FakeMemory;
+    use crate::stable::dotnet::put_dotnet_string;
 
     const SCREEN_BYTES: [u8; 6] = [0x48, 0x83, 0xF8, 0x04, 0x73, 0x1E];
     const BEATMAP_BYTES: [u8; 6] = [0xF8, 0x01, 0x74, 0x04, 0x83, 0x65];
@@ -186,6 +208,45 @@ mod tests {
 
         assert_eq!(slots.missing(), vec!["config"]);
         assert_eq!(slots.screen, Some(0x8000));
+        assert_eq!(slots.beatmap, vec![0xA000]);
+    }
+
+    /// A beatmap object at `object` with a whole map in it.
+    fn put_whole_map(memory: &mut FakeMemory, object: u32) {
+        let mut bytes = vec![0u8; 0x100];
+        for (field, string_at) in [(0x6C, 0xC000u32), (0x78, 0xC100), (0x90, 0xC200)] {
+            bytes[field..field + 4].copy_from_slice(&string_at.to_le_bytes());
+        }
+        memory.put(object as u64, &bytes);
+        put_dotnet_string(memory, 0xC000, "abc");
+        put_dotnet_string(memory, 0xC100, "1 A - B");
+        put_dotnet_string(memory, 0xC200, "A - B [Hard].osu");
+    }
+
+    #[test]
+    fn keeps_every_beatmap_slot_while_no_map_is_picked() {
+        let mut memory = FakeMemory::new();
+        put_code(&mut memory, 0x1000, &BEATMAP_BYTES, 12, 0xA000);
+        memory.put_u32(0xA000, 0);
+        put_code(&mut memory, 0x2000, &BEATMAP_BYTES, 12, 0xB000);
+        memory.put_u32(0xB000, 0);
+
+        let slots = find_slots(&memory).unwrap();
+
+        assert_eq!(slots.beatmap, vec![0xA000, 0xB000]);
+    }
+
+    #[test]
+    fn stops_at_the_slot_with_a_real_beatmap() {
+        let mut memory = FakeMemory::new();
+        put_code(&mut memory, 0x1000, &BEATMAP_BYTES, 12, 0xA000);
+        memory.put_u32(0xA000, 0x9000);
+        put_whole_map(&mut memory, 0x9000);
+        put_code(&mut memory, 0x2000, &BEATMAP_BYTES, 12, 0xB000);
+        memory.put_u32(0xB000, 0);
+
+        let slots = find_slots(&memory).unwrap();
+
         assert_eq!(slots.beatmap, vec![0xA000]);
     }
 }
