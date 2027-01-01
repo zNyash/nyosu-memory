@@ -9,7 +9,15 @@ use crate::process::ProcessMemory;
 use crate::process::find::{find_osu_pid, find_osu_pid_in};
 use crate::process::live::LiveMemory;
 use crate::stable::beatmap::{Beatmap, settled_beatmap};
+use crate::stable::beatmap_details::{
+    BeatmapDetails, LocalOffset, read_beatmap_details, read_picked_local_offset,
+};
+use crate::stable::gameplay::{Gameplay, read_gameplay, read_hit_errors};
+use crate::stable::key_overlay::{OverlayKey, read_key_overlay};
+use crate::stable::leaderboard::{Leaderboard, read_leaderboard};
 use crate::stable::offsets::{Offsets, read_offsets};
+use crate::stable::replay::{read_is_replay_ui_hidden, read_is_watching_replay, read_play_time_ms};
+use crate::stable::result_screen::{ResultScreen, read_result_screen};
 use crate::stable::screen::{Screen, read_screen};
 use crate::stable::signatures::{Slots, find_slots};
 
@@ -37,6 +45,11 @@ enum Value {
     Screen,
     Beatmap,
     Offsets,
+    /// Everything behind the ruleset: the play, its hit errors, overlay, leaderboard and results.
+    Gameplay,
+    Replay,
+    PlayTime,
+    LocalOffset,
 }
 
 impl Value {
@@ -46,6 +59,12 @@ impl Value {
             Value::Screen => slots.screen.is_none(),
             Value::Beatmap => slots.beatmap.is_empty(),
             Value::Offsets => slots.beatmap.is_empty() || slots.config.is_none(),
+            // The play stats slot comes from the beatmap code, so a missing one counts as the
+            // beatmap signature being missing.
+            Value::Gameplay => slots.ruleset.is_none() || slots.play_stats.is_none(),
+            Value::Replay => slots.replay.is_none(),
+            Value::PlayTime => slots.play_time.is_none(),
+            Value::LocalOffset => slots.beatmap.is_empty(),
         }
     }
 }
@@ -56,6 +75,10 @@ struct Failures {
     screen: FailureCounter,
     beatmap: FailureCounter,
     offsets: FailureCounter,
+    gameplay: FailureCounter,
+    replay: FailureCounter,
+    play_time: FailureCounter,
+    local_offset: FailureCounter,
 }
 
 impl Failures {
@@ -64,6 +87,10 @@ impl Failures {
             Value::Screen => &mut self.screen,
             Value::Beatmap => &mut self.beatmap,
             Value::Offsets => &mut self.offsets,
+            Value::Gameplay => &mut self.gameplay,
+            Value::Replay => &mut self.replay,
+            Value::PlayTime => &mut self.play_time,
+            Value::LocalOffset => &mut self.local_offset,
         }
     }
 }
@@ -168,6 +195,66 @@ impl<M: ProcessMemory> Osu<M> {
     /// The picked beatmap's local offset and the global offset.
     pub fn offsets(&mut self) -> Result<Offsets, Error> {
         self.read(Value::Offsets, read_offsets)
+    }
+
+    /// The values of the play on screen: score, accuracy, health, combo, hits and mods.
+    /// They only mean something while `screen()` is `Playing`. `None` means there's no play yet.
+    pub fn gameplay(&mut self) -> Result<Option<Gameplay>, Error> {
+        self.read(Value::Gameplay, read_gameplay)
+    }
+
+    /// The hit errors of the play on screen from index `from` on, in ms (negative is early).
+    /// Only meaningful while `screen()` is `Playing`. Nothing when there's no play, or `from` is
+    /// past the last error.
+    pub fn hit_errors(&mut self, from: usize) -> Result<Vec<i32>, Error> {
+        self.read(Value::Gameplay, |memory, slots| {
+            read_hit_errors(memory, slots, from)
+        })
+    }
+
+    /// The keys of the key overlay in osu!'s order: K1, K2, M1, M2 (catch: left, right, dash).
+    /// Only meaningful while `screen()` is `Playing`. `None` when there's no play.
+    pub fn key_overlay(&mut self) -> Result<Option<Vec<OverlayKey>>, Error> {
+        self.read(Value::Gameplay, read_key_overlay)
+    }
+
+    /// The leaderboard of the play on screen: your row, every row and whether it's showing.
+    /// Only meaningful while `screen()` is `Playing`. `None` when there's no play.
+    pub fn leaderboard(&mut self) -> Result<Option<Leaderboard>, Error> {
+        self.read(Value::Gameplay, read_leaderboard)
+    }
+
+    /// The score of the play you just finished. Only meaningful on `Screen::Results`.
+    /// `None` when osu! hasn't made the results yet.
+    pub fn result_screen(&mut self) -> Result<Option<ResultScreen>, Error> {
+        self.read(Value::Gameplay, read_result_screen)
+    }
+
+    /// Where the song is, in ms. Only meaningful while `screen()` is `Playing`.
+    pub fn play_time_ms(&mut self) -> Result<i32, Error> {
+        self.read(Value::PlayTime, read_play_time_ms)
+    }
+
+    /// Whether osu! is playing back a replay.
+    pub fn is_watching_replay(&mut self) -> Result<bool, Error> {
+        self.read(Value::Replay, read_is_watching_replay)
+    }
+
+    /// Whether the replay's UI is hidden. `false` when you're not watching a replay.
+    pub fn is_replay_ui_hidden(&mut self) -> Result<bool, Error> {
+        self.read(Value::Gameplay, read_is_replay_ui_hidden)
+    }
+
+    /// The picked beatmap's details: its artist, title, difficulty and so on. `None` while no map is
+    /// picked, or it's changing.
+    pub fn beatmap_details(&mut self) -> Result<Option<BeatmapDetails>, Error> {
+        self.read(Value::Beatmap, read_beatmap_details)
+    }
+
+    /// The picked beatmap's own offset, with the md5 it belongs to. `None` while no map is picked,
+    /// or it's changing. Cheap enough to call on every poll.
+    pub fn local_offset(&mut self) -> Result<Option<LocalOffset>, Error> {
+        self.read(Value::LocalOffset, read_picked_local_offset)
     }
 
     /// The signatures we couldn't find, like `["config"]`. Empty means everything works.
@@ -359,8 +446,37 @@ mod tests {
         put_screen(&mut memory, 5);
         put_beatmap(&mut memory);
         let mut osu = Osu::attach(memory).unwrap();
-        assert_eq!(osu.missing_signatures(), vec!["config"]);
+        assert_eq!(
+            osu.missing_signatures(),
+            vec!["config", "ruleset", "replay", "play_time"]
+        );
         assert_eq!(osu.screen().unwrap(), Screen::SongSelect);
+    }
+
+    #[test]
+    fn one_missing_signature_does_not_break_the_others() {
+        // fake_osu has no ruleset, replay or play time signature, and everything else works.
+        let mut osu = Osu::attach(fake_osu()).unwrap();
+
+        assert!(matches!(
+            osu.gameplay(),
+            Err(Error::SignatureNotFound("ruleset"))
+        ));
+        assert!(matches!(
+            osu.hit_errors(0),
+            Err(Error::SignatureNotFound("ruleset"))
+        ));
+        assert!(matches!(
+            osu.is_watching_replay(),
+            Err(Error::SignatureNotFound("replay"))
+        ));
+        assert!(matches!(
+            osu.play_time_ms(),
+            Err(Error::SignatureNotFound("play_time"))
+        ));
+        assert_eq!(osu.screen().unwrap(), Screen::SongSelect);
+        assert!(osu.offsets().is_ok());
+        assert!(osu.beatmap().unwrap().is_some());
     }
 
     #[test]
@@ -427,7 +543,10 @@ mod tests {
             assert!(osu.beatmap().is_err());
         }
 
-        assert_eq!(osu.missing_signatures(), Vec::<&str>::new());
+        assert_eq!(
+            osu.missing_signatures(),
+            vec!["ruleset", "replay", "play_time"]
+        );
     }
 
     #[test]

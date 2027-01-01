@@ -15,7 +15,7 @@ use crate::stable::beatmap::pick_beatmap;
 use crate::stable::dotnet::{read_dotnet_string, read_pointer};
 use crate::stable::signatures::Slots;
 
-const LOCAL_OFFSET: u64 = 0x108; // 264, in the beatmap object
+pub(crate) const LOCAL_OFFSET: u64 = 0x108; // 264, in the beatmap object
 
 const SETTINGS_TABLE: u64 = 0x8; // 8
 const SETTINGS_COUNT: u64 = 0x1C; // 28
@@ -149,6 +149,7 @@ mod tests {
             beatmap: vec![JUNK_SLOT, BEATMAP_SLOT],
             screen: None,
             config: None,
+            ..Slots::default()
         }
     }
 
@@ -157,6 +158,7 @@ mod tests {
             beatmap: vec![BEATMAP_SLOT],
             screen: None,
             config: Some(CONFIG_SLOT),
+            ..Slots::default()
         }
     }
 
@@ -209,6 +211,7 @@ mod tests {
             beatmap: Vec::new(),
             screen: None,
             config: None,
+            ..Slots::default()
         };
         assert!(matches!(
             read_global_offset(&memory, &slots),

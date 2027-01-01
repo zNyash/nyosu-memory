@@ -13,7 +13,7 @@ use crate::stable::dotnet::{read_dotnet_string, read_pointer};
 use crate::stable::signatures::Slots;
 
 /// Where each field sits in osu!'s beatmap object (tosu's values).
-const MD5: u64 = 0x6C; // 108
+pub(crate) const MD5: u64 = 0x6C; // 108
 const FOLDER: u64 = 0x78; // 120
 const FILE: u64 = 0x90; // 144
 
@@ -50,11 +50,34 @@ pub(crate) fn pick_beatmap(
     memory: &impl ProcessMemory,
     slots: &Slots,
 ) -> Result<Option<PickedBeatmap>, Error> {
+    first_beatmap_object(memory, slots, |memory, object| {
+        let Some(beatmap) = read_beatmap_fields(memory, object)? else {
+            return Ok(None);
+        };
+        Ok(Some(PickedBeatmap { object, beatmap }))
+    })
+}
+
+/// Tries each beatmap slot in order, and gives back the first object `read_object` reads fine.
+/// `Ok(None)` from `read_object` means the object is empty (no map picked yet). The same rules
+/// as `pick_beatmap`: an empty object beats an error, and with nothing readable the last error wins.
+pub(crate) fn first_beatmap_object<M: ProcessMemory, T>(
+    memory: &M,
+    slots: &Slots,
+    read_object: impl Fn(&M, u64) -> Result<Option<T>, Error>,
+) -> Result<Option<T>, Error> {
     let mut found_an_empty_object = false;
     let mut last_error = Error::SignatureNotFound("beatmap");
     for &slot in &slots.beatmap {
-        match read_beatmap_behind(memory, slot) {
-            Ok(Some(picked)) => return Ok(Some(picked)),
+        let object = match read_pointer(memory, slot) {
+            Ok(object) => object,
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+        match read_object(memory, object) {
+            Ok(Some(found)) => return Ok(Some(found)),
             Ok(None) => found_an_empty_object = true,
             Err(error) => last_error = error,
         }
@@ -153,6 +176,7 @@ mod tests {
             beatmap: vec![SLOT],
             screen: None,
             config: None,
+            ..Slots::default()
         }
     }
 

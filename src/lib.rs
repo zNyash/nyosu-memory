@@ -17,7 +17,13 @@ pub use osu::Osu;
 pub use process::live::LiveMemory;
 pub use process::{ProcessMemory, Region};
 pub use stable::beatmap::Beatmap;
+pub use stable::beatmap_details::{BeatmapDetails, LocalOffset};
+pub use stable::gameplay::Gameplay;
+pub use stable::key_overlay::OverlayKey;
+pub use stable::leaderboard::{Leaderboard, LeaderboardRow};
 pub use stable::offsets::Offsets;
+pub use stable::result_screen::ResultScreen;
+pub use stable::score::{HitCounts, Mode};
 pub use stable::screen::Screen;
 
 #[cfg(feature = "fake")]
