@@ -36,6 +36,8 @@ pub struct Osu<M: ProcessMemory = LiveMemory> {
     memory: M,
     slots: Slots,
     last_beatmap: Option<Beatmap>,
+    /// Where "Offset" was in osu!'s settings, so we don't search them on every read.
+    offset_index: Option<u64>,
     failures: Failures,
 }
 
@@ -164,6 +166,7 @@ impl<M: ProcessMemory> Osu<M> {
             memory,
             slots,
             last_beatmap: None,
+            offset_index: None,
             failures: Failures::default(),
         })
     }
@@ -194,7 +197,12 @@ impl<M: ProcessMemory> Osu<M> {
 
     /// The picked beatmap's local offset and the global offset.
     pub fn offsets(&mut self) -> Result<Offsets, Error> {
-        self.read(Value::Offsets, read_offsets)
+        let mut offset_index = self.offset_index;
+        let result = self.read(Value::Offsets, |memory, slots| {
+            read_offsets(memory, slots, &mut offset_index)
+        });
+        self.offset_index = offset_index;
+        result
     }
 
     /// The values of the play on screen: score, accuracy, health, combo, hits and mods.
@@ -398,14 +406,26 @@ mod tests {
         assert!(matches!(osu.offsets(), Err(Error::NotRunning)));
     }
 
-    /// Counts how often someone asks whether osu! is still open.
+    /// Counts the reads, and how often someone asks whether osu! is still open.
     struct CountingMemory {
         memory: FakeMemory,
+        reads: Cell<u32>,
         alive_checks: Cell<u32>,
+    }
+
+    impl CountingMemory {
+        fn new(memory: FakeMemory) -> Self {
+            Self {
+                memory,
+                reads: Cell::new(0),
+                alive_checks: Cell::new(0),
+            }
+        }
     }
 
     impl ProcessMemory for CountingMemory {
         fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.reads.set(self.reads.get() + 1);
             self.memory.read(address, buffer)
         }
         fn regions(&self) -> io::Result<Vec<Region>> {
@@ -419,11 +439,7 @@ mod tests {
 
     #[test]
     fn a_good_read_does_not_check_if_osu_is_open() {
-        let memory = CountingMemory {
-            memory: fake_osu(),
-            alive_checks: Cell::new(0),
-        };
-        let mut osu = Osu::attach(memory).unwrap();
+        let mut osu = Osu::attach(CountingMemory::new(fake_osu())).unwrap();
         let checks_after_attach = osu.memory.alive_checks.get();
 
         for _ in 0..10 {
@@ -431,6 +447,32 @@ mod tests {
         }
 
         assert_eq!(osu.memory.alive_checks.get(), checks_after_attach);
+    }
+
+    /// Puts `count` other settings in the table before "Offset".
+    fn put_settings_before_offset(memory: &mut FakeMemory, count: u32) {
+        let entry_at = |index: u32| TABLE + 0x8 + index as u64 * 0x10;
+        put_dotnet_string(memory, 0xD200, "Volume");
+        for index in 0..count {
+            memory.put_u32(entry_at(index), 0xD200);
+        }
+        memory.put_u32(entry_at(count), 0xD000);
+        memory.put_u32(entry_at(count) + 0x4, 0xD100);
+        memory.put_u32(SETTINGS + 0x1C, count + 1);
+    }
+
+    #[test]
+    fn only_the_first_offsets_read_searches_the_settings() {
+        let mut memory = fake_osu();
+        put_settings_before_offset(&mut memory, 200);
+        let mut osu = Osu::attach(CountingMemory::new(memory)).unwrap();
+        let first = osu.offsets().unwrap();
+
+        osu.memory.reads.set(0);
+        assert_eq!(osu.offsets().unwrap(), first);
+
+        let reads = osu.memory.reads.get();
+        assert!(reads < 30, "the second read took {reads} reads");
     }
 
     #[test]
