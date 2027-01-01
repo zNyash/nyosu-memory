@@ -34,6 +34,9 @@ fn main() {
         let _ = osu.beatmap();
         let _ = osu.offsets();
     });
+    let offsets_time = time_each(PLAY_READS, || {
+        let _ = osu.offsets();
+    });
     let gameplay_time = time_each(PLAY_READS, || {
         let _ = osu.gameplay();
     });
@@ -61,6 +64,10 @@ fn main() {
     println!(
         "beatmap() + offsets() per read: {:.2} µs",
         micros(beatmap_and_offsets_time)
+    );
+    println!(
+        "offsets() per read:             {:.2} µs",
+        micros(offsets_time)
     );
     println!(
         "gameplay() per read:            {:.2} µs",

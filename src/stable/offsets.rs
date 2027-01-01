@@ -42,11 +42,15 @@ pub struct Offsets {
     pub global_ms: f64,
 }
 
-/// Reads both offsets at once.
-pub(crate) fn read_offsets(memory: &impl ProcessMemory, slots: &Slots) -> Result<Offsets, Error> {
+/// Reads both offsets at once. `offset_index` is remembered between calls, see `read_global_offset`.
+pub(crate) fn read_offsets(
+    memory: &impl ProcessMemory,
+    slots: &Slots,
+    offset_index: &mut Option<u64>,
+) -> Result<Offsets, Error> {
     Ok(Offsets {
         local_ms: read_local_offset(memory, slots)?,
-        global_ms: read_global_offset(memory, slots)?,
+        global_ms: read_global_offset(memory, slots, offset_index)?,
     })
 }
 
@@ -59,8 +63,13 @@ pub(crate) fn read_local_offset(memory: &impl ProcessMemory, slots: &Slots) -> R
     Ok(read_i32(memory, picked.object + LOCAL_OFFSET)?)
 }
 
-/// The global offset: walks osu!'s settings until the key is "Offset".
-pub(crate) fn read_global_offset(memory: &impl ProcessMemory, slots: &Slots) -> Result<f64, Error> {
+/// The global offset. Searching the whole settings table takes hundreds of reads, so
+/// `offset_index` remembers where "Offset" was, and we only search again if it's not there anymore.
+pub(crate) fn read_global_offset(
+    memory: &impl ProcessMemory,
+    slots: &Slots,
+    offset_index: &mut Option<u64>,
+) -> Result<f64, Error> {
     let Some(slot) = slots.config else {
         return Err(Error::SignatureNotFound("config"));
     };
@@ -70,16 +79,26 @@ pub(crate) fn read_global_offset(memory: &impl ProcessMemory, slots: &Slots) -> 
     if !(0..=MAX_CONFIG_ENTRIES).contains(&count) {
         return Err(Error::BadRead("the settings table size makes no sense"));
     }
-    for index in 0..count as u64 {
-        let entry = table + ENTRIES_START + index * ENTRY_SIZE;
-        let Ok(key) = read_dotnet_string(memory, entry + ENTRY_KEY) else {
-            continue; // an empty spot in the table, the dictionary leaves those sometimes
-        };
-        if key == OFFSET_KEY {
-            return read_offset_value(memory, entry);
-        }
-    }
-    Err(Error::BadRead("no Offset setting"))
+    let count = count as u64;
+
+    let still_there =
+        offset_index.filter(|&index| index < count && is_offset_entry(memory, table, index));
+    *offset_index =
+        still_there.or_else(|| (0..count).find(|&index| is_offset_entry(memory, table, index)));
+    let Some(index) = *offset_index else {
+        return Err(Error::BadRead("no Offset setting"));
+    };
+    read_offset_value(memory, entry_address(table, index))
+}
+
+fn entry_address(table: u64, index: u64) -> u64 {
+    table + ENTRIES_START + index * ENTRY_SIZE
+}
+
+/// An entry whose key doesn't read is an empty spot, the dictionary leaves those sometimes.
+fn is_offset_entry(memory: &impl ProcessMemory, table: u64, index: u64) -> bool {
+    let key = read_dotnet_string(memory, entry_address(table, index) + ENTRY_KEY);
+    key.is_ok_and(|key| key == OFFSET_KEY)
 }
 
 fn read_offset_value(memory: &impl ProcessMemory, entry: u64) -> Result<f64, Error> {
@@ -172,20 +191,47 @@ mod tests {
     #[test]
     fn finds_the_offset_key_among_settings() {
         let memory = fake_osu_with_settings(&[("Volume", 100.0), ("Offset", -12.0)], 2);
-        assert_eq!(read_global_offset(&memory, &slots()).unwrap(), -12.0);
+        assert_eq!(
+            read_global_offset(&memory, &slots(), &mut None).unwrap(),
+            -12.0
+        );
+    }
+
+    #[test]
+    fn searches_again_when_the_offset_setting_moved() {
+        let memory = fake_osu_with_settings(&[("Volume", 100.0), ("Offset", -12.0)], 2);
+        let mut offset_index = Some(0); // "Offset" used to be first
+        assert_eq!(
+            read_global_offset(&memory, &slots(), &mut offset_index).unwrap(),
+            -12.0
+        );
+        assert_eq!(offset_index, Some(1));
+    }
+
+    #[test]
+    fn a_remembered_index_past_the_end_of_the_table_is_not_used() {
+        // The table shrank to 1 entry, and the second one is a leftover.
+        let memory = fake_osu_with_settings(&[("Offset", -12.0), ("Offset", 99.0)], 1);
+        assert_eq!(
+            read_global_offset(&memory, &slots(), &mut Some(1)).unwrap(),
+            -12.0
+        );
     }
 
     #[test]
     fn keeps_the_global_offset_unrounded() {
         let memory = fake_osu_with_settings(&[("Offset", -12.5)], 1);
-        assert_eq!(read_global_offset(&memory, &slots()).unwrap(), -12.5);
+        assert_eq!(
+            read_global_offset(&memory, &slots(), &mut None).unwrap(),
+            -12.5
+        );
     }
 
     #[test]
     fn an_implausible_config_size_is_a_bad_read() {
         let memory = fake_osu_with_settings(&[("Offset", -12.5)], 9999);
         assert!(matches!(
-            read_global_offset(&memory, &slots()),
+            read_global_offset(&memory, &slots(), &mut None),
             Err(Error::BadRead(_))
         ));
     }
@@ -196,7 +242,7 @@ mod tests {
             let memory = fake_osu_with_settings(&[("Offset", wild)], 1);
             assert!(
                 matches!(
-                    read_global_offset(&memory, &slots()),
+                    read_global_offset(&memory, &slots(), &mut None),
                     Err(Error::BadRead(_))
                 ),
                 "{wild}"
@@ -214,7 +260,7 @@ mod tests {
             ..Slots::default()
         };
         assert!(matches!(
-            read_global_offset(&memory, &slots),
+            read_global_offset(&memory, &slots, &mut None),
             Err(Error::SignatureNotFound("config"))
         ));
     }
@@ -224,7 +270,7 @@ mod tests {
         let mut memory = fake_osu_with_settings(&[("Offset", -12.5)], 1);
         put_local_offset(&mut memory, -36);
         assert_eq!(
-            read_offsets(&memory, &slots()).unwrap(),
+            read_offsets(&memory, &slots(), &mut None).unwrap(),
             Offsets {
                 local_ms: -36,
                 global_ms: -12.5
