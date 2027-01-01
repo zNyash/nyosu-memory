@@ -1,5 +1,6 @@
 //! Times the reader on a running osu!.
 //! Run it with osu! open: `cargo run --release --example bench`.
+//! For the play numbers, start a map first: the gameplay reads only find values while it's playing.
 
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,7 @@ use nyosu_memory::Osu;
 const ATTACH_RUNS: usize = 5;
 const SCREEN_READS: usize = 10_000;
 const BEATMAP_AND_OFFSETS_READS: usize = 1_000;
+const PLAY_READS: usize = 1_000;
 
 fn main() {
     let mut attach_times = Vec::new();
@@ -32,6 +34,21 @@ fn main() {
         let _ = osu.beatmap();
         let _ = osu.offsets();
     });
+    let gameplay_time = time_each(PLAY_READS, || {
+        let _ = osu.gameplay();
+    });
+    let hit_errors_time = time_each(PLAY_READS, || {
+        let _ = osu.hit_errors(0);
+    });
+    let local_offset_time = time_each(PLAY_READS, || {
+        let _ = osu.local_offset();
+    });
+    let beatmap_details_time = time_each(PLAY_READS, || {
+        let _ = osu.beatmap_details();
+    });
+    let play_time_time = time_each(PLAY_READS, || {
+        let _ = osu.play_time_ms();
+    });
 
     println!(
         "attach (median of {ATTACH_RUNS}):          {} ms",
@@ -44,6 +61,26 @@ fn main() {
     println!(
         "beatmap() + offsets() per read: {:.2} µs",
         micros(beatmap_and_offsets_time)
+    );
+    println!(
+        "gameplay() per read:            {:.2} µs",
+        micros(gameplay_time)
+    );
+    println!(
+        "hit_errors(0) per read:         {:.2} µs",
+        micros(hit_errors_time)
+    );
+    println!(
+        "local_offset() per read:        {:.2} µs",
+        micros(local_offset_time)
+    );
+    println!(
+        "beatmap_details() per read:     {:.2} µs",
+        micros(beatmap_details_time)
+    );
+    println!(
+        "play_time_ms() per read:        {:.2} µs",
+        micros(play_time_time)
     );
     println!("peak memory:                    {}", peak_memory());
 }

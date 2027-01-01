@@ -123,6 +123,7 @@ mod tests {
             beatmap: Vec::new(),
             screen: Some(slot),
             config: None,
+            ..Slots::default()
         }
     }
 
@@ -189,6 +190,7 @@ mod tests {
             beatmap: Vec::new(),
             screen: None,
             config: None,
+            ..Slots::default()
         };
         assert!(matches!(
             read_screen(&memory, &slots),
